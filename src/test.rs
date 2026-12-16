@@ -1,0 +1,344 @@
+use crate::{action_hash, Action, Clan, ClanClient, Error};
+use crate::{ROLE_AGENT, ROLE_OPERATOR, ROLE_PARTNER};
+use soroban_sdk::testutils::{Address as _, Ledger};
+use soroban_sdk::xdr::ToXdr;
+use soroban_sdk::{map, symbol_short, vec, Address, BytesN, Env, Vec};
+
+mod votes {
+    soroban_sdk::contractimport!(
+        file = "../votes/target/wasm32v1-none/release/votes.wasm"
+    );
+}
+
+const WINDOW: u64 = 3 * 24 * 3600;
+const REVEAL: u64 = 24 * 3600;
+
+struct Setup<'a> {
+    env: Env,
+    clan: ClanClient<'a>,
+    votes: votes::Client<'a>,
+    founders: Vec<Address>,
+}
+
+fn bytes(env: &Env, b: u8) -> BytesN<32> {
+    BytesN::from_array(env, &[b; 32])
+}
+
+fn setup<'a>(founders: u32) -> Setup<'a> {
+    let env = Env::default();
+    env.mock_all_auths();
+    let mut list = Vec::new(&env);
+    for _ in 0..founders {
+        list.push_back(Address::generate(&env));
+    }
+    let id = env.register(Clan, (&list, bytes(&env, 7)));
+    let clan = ClanClient::new(&env, &id);
+    let rule = |threshold, quorum_pct, min_members| votes::Rule {
+        threshold,
+        quorum_pct,
+        min_members,
+    };
+    let rules = map![
+        &env,
+        (
+            symbol_short!("rule"),
+            rule(votes::Threshold::Majority, 50, 2)
+        ),
+        (
+            symbol_short!("heavy"),
+            rule(votes::Threshold::TwoThirds, 60, 3)
+        )
+    ];
+    let v = env.register(votes::WASM, (&id, &id, WINDOW, REVEAL, 5u32, rules));
+    let votes = votes::Client::new(&env, &v);
+    clan.bind_votes(&v);
+    Setup {
+        env,
+        clan,
+        votes,
+        founders: list,
+    }
+}
+
+/// Invites and accepts, so the account is a member.
+fn admit(s: &Setup, sponsor: &Address) -> Address {
+    let who = Address::generate(&s.env);
+    s.clan.invite(sponsor, &who);
+    s.clan.accept(&who, &1);
+    who
+}
+
+fn salt(env: &Env, n: u8) -> BytesN<32> {
+    bytes(env, 100 + n)
+}
+
+/// Everyone in `people` votes `option` (0 = do it) and the decision is
+/// counted. Returns the proposal number.
+fn decide(
+    s: &Setup,
+    kind: &str,
+    action: &Action,
+    people: &[Address],
+    option: u32,
+) -> u32 {
+    let env = &s.env;
+    let subject = match action {
+        Action::Remove(w) => Some(w.clone()),
+        _ => None,
+    };
+    let kind = soroban_sdk::Symbol::new(env, kind);
+    let options = vec![
+        env,
+        action_hash(env, action),
+        action_hash(env, &Action::Nothing),
+    ];
+    let id =
+        s.votes
+            .propose(&people[0], &kind, &bytes(env, 1), &options, &subject);
+    let hash = |who: &Address, n: u8| {
+        let b = (id, who.clone(), option, salt(env, n)).to_xdr(env);
+        env.crypto().sha256(&b).to_bytes()
+    };
+    for (n, who) in people.iter().enumerate() {
+        s.votes.commit(who, &id, &hash(who, n as u8));
+    }
+    let now = env.ledger().timestamp();
+    env.ledger().set_timestamp(now + WINDOW);
+    for (n, who) in people.iter().enumerate() {
+        s.votes.reveal(who, &id, &option, &salt(env, n as u8));
+    }
+    env.ledger().set_timestamp(now + WINDOW + REVEAL);
+    s.votes.finish(&id);
+    id
+}
+
+fn all(s: &Setup) -> [Address; 3] {
+    [
+        s.founders.get_unchecked(0),
+        s.founders.get_unchecked(1),
+        s.founders.get_unchecked(2),
+    ]
+}
+
+#[test]
+fn founders_are_members_and_nobody_else() {
+    let s = setup(3);
+    assert_eq!(s.clan.member_count(), 3);
+    assert_eq!(s.clan.total_weight(), 3);
+    for f in s.founders.iter() {
+        assert!(s.clan.is_member(&f));
+        assert_eq!(s.clan.weight(&f), 1);
+    }
+    assert!(!s.clan.is_member(&Address::generate(&s.env)));
+    assert_eq!(s.clan.charter(), (1, bytes(&s.env, 7)));
+}
+
+#[test]
+#[should_panic]
+fn fewer_than_three_cannot_found() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let two = vec![&env, Address::generate(&env), Address::generate(&env)];
+    env.register(Clan, (&two, bytes(&env, 7)));
+}
+
+#[test]
+#[should_panic]
+fn a_repeated_founder_cannot_found() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let a = Address::generate(&env);
+    let twice = vec![&env, a.clone(), Address::generate(&env), a];
+    env.register(Clan, (&twice, bytes(&env, 7)));
+}
+
+#[test]
+fn the_voting_contract_is_named_once() {
+    let s = setup(3);
+    let other = Address::generate(&s.env);
+    assert_eq!(s.clan.try_bind_votes(&other), Err(Ok(Error::Binding)));
+    assert_eq!(s.clan.votes(), Some(s.votes.address.clone()));
+}
+
+#[test]
+fn join_by_sponsor_and_acceptance() {
+    let s = setup(3);
+    let f = s.founders.get_unchecked(0);
+    let who = Address::generate(&s.env);
+    s.clan.invite(&f, &who);
+    assert!(!s.clan.is_member(&who));
+    s.clan.accept(&who, &1);
+    assert!(s.clan.is_member(&who));
+    assert_eq!(s.clan.member_count(), 4);
+    assert_eq!(s.clan.member(&who).unwrap().sponsor, f);
+}
+
+#[test]
+fn two_open_invitations_at_most() {
+    let s = setup(3);
+    let f = s.founders.get_unchecked(0);
+    let (a, b, c) = (
+        Address::generate(&s.env),
+        Address::generate(&s.env),
+        Address::generate(&s.env),
+    );
+    s.clan.invite(&f, &a);
+    s.clan.invite(&f, &b);
+    assert_eq!(s.clan.try_invite(&f, &c), Err(Ok(Error::TooManyInvites)));
+    s.clan.accept(&a, &1);
+    s.clan.invite(&f, &c);
+    s.clan.withdraw(&f, &b);
+    assert_eq!(s.clan.try_accept(&b, &1), Err(Ok(Error::NoInvite)));
+}
+
+#[test]
+fn strangers_and_members_cannot_be_invited_wrongly() {
+    let s = setup(3);
+    let f = s.founders.get_unchecked(0);
+    let stranger = Address::generate(&s.env);
+    let other = Address::generate(&s.env);
+    assert_eq!(
+        s.clan.try_invite(&stranger, &other),
+        Err(Ok(Error::NotMember))
+    );
+    let g = s.founders.get_unchecked(1);
+    assert_eq!(s.clan.try_invite(&f, &g), Err(Ok(Error::AlreadyMember)));
+    s.clan.invite(&f, &other);
+    assert_eq!(s.clan.try_invite(&g, &other), Err(Ok(Error::InviteOpen)));
+    assert_eq!(s.clan.try_accept(&stranger, &1), Err(Ok(Error::NoInvite)));
+}
+
+#[test]
+fn leaving_is_at_once_and_a_gone_sponsor_blocks_acceptance() {
+    let s = setup(3);
+    let f = s.founders.get_unchecked(0);
+    let a = admit(&s, &f);
+    let who = Address::generate(&s.env);
+    s.clan.invite(&a, &who);
+    s.clan.leave(&a);
+    assert!(!s.clan.is_member(&a));
+    assert_eq!(s.clan.member_count(), 3);
+    assert_eq!(s.clan.try_accept(&who, &1), Err(Ok(Error::SponsorGone)));
+    assert_eq!(s.clan.try_leave(&a), Err(Ok(Error::NotMember)));
+}
+
+#[test]
+fn roles_are_declared_and_the_operator_role_is_not() {
+    let s = setup(3);
+    let f = s.founders.get_unchecked(0);
+    s.clan.declare(&f, &ROLE_PARTNER);
+    s.clan.declare(&f, &ROLE_AGENT);
+    assert_eq!(s.clan.member(&f).unwrap().roles, 3);
+    assert_eq!(s.clan.holders(&ROLE_PARTNER), 1);
+    assert_eq!(
+        s.clan.try_declare(&f, &ROLE_OPERATOR),
+        Err(Ok(Error::BadRole))
+    );
+    s.clan.drop_role(&f, &ROLE_PARTNER);
+    assert_eq!(s.clan.holders(&ROLE_PARTNER), 0);
+    assert_eq!(s.clan.member(&f).unwrap().roles, 2);
+}
+
+#[test]
+fn a_decision_grants_the_operator_role_once() {
+    let s = setup(3);
+    let people = all(&s);
+    let target = people[1].clone();
+    let act = Action::GrantOperator(target.clone());
+    let id = decide(&s, "rule", &act, &people, 0);
+    assert!(s.clan.try_apply(&id, &Action::Nothing).is_err());
+    s.clan.apply(&id, &act);
+    assert_eq!(s.clan.member(&target).unwrap().roles, ROLE_OPERATOR);
+    assert_eq!(s.clan.holders(&ROLE_OPERATOR), 1);
+    assert!(s.clan.try_apply(&id, &act).is_err());
+}
+
+#[test]
+fn only_what_was_voted_on_can_be_applied() {
+    let s = setup(3);
+    let people = all(&s);
+    let voted = Action::GrantOperator(people[1].clone());
+    let id = decide(&s, "rule", &voted, &people, 0);
+    let other = Action::GrantOperator(people[2].clone());
+    assert!(s.clan.try_apply(&id, &other).is_err());
+    assert_eq!(s.clan.holders(&ROLE_OPERATOR), 0);
+}
+
+#[test]
+fn a_no_does_nothing() {
+    let s = setup(3);
+    let people = all(&s);
+    let act = Action::GrantOperator(people[1].clone());
+    let id = decide(&s, "rule", &act, &people, 1);
+    assert!(s.clan.try_apply(&id, &act).is_err());
+    s.clan.apply(&id, &Action::Nothing);
+    assert_eq!(s.clan.holders(&ROLE_OPERATOR), 0);
+}
+
+#[test]
+fn a_decision_removes_a_member_who_cannot_vote_on_it() {
+    let s = setup(3);
+    let f = s.founders.get_unchecked(0);
+    let extra = admit(&s, &f);
+    let people = all(&s);
+    let act = Action::Remove(extra.clone());
+    let id = decide(&s, "heavy", &act, &people, 0);
+    s.clan.apply(&id, &act);
+    assert!(!s.clan.is_member(&extra));
+    assert_eq!(s.clan.member_count(), 3);
+}
+
+#[test]
+fn bonus_by_role_changes_weight_and_total() {
+    let s = setup(3);
+    let people = all(&s);
+    s.clan.declare(&people[0], &ROLE_PARTNER);
+    s.clan.declare(&people[1], &ROLE_PARTNER);
+    let act = Action::SetBonus(ROLE_PARTNER, 2);
+    let id = decide(&s, "rule", &act, &people, 0);
+    s.clan.apply(&id, &act);
+    assert_eq!(s.clan.weight(&people[0]), 3);
+    assert_eq!(s.clan.weight(&people[2]), 1);
+    assert_eq!(s.clan.total_weight(), 3 + 2 * 2);
+    s.clan.drop_role(&people[0], &ROLE_PARTNER);
+    assert_eq!(s.clan.total_weight(), 3 + 2);
+    s.clan.leave(&people[1]);
+    assert_eq!(s.clan.total_weight(), 2);
+}
+
+#[test]
+fn a_new_charter_needs_a_new_signature() {
+    let s = setup(3);
+    let f = s.founders.get_unchecked(0);
+    let people = all(&s);
+    let waiting = Address::generate(&s.env);
+    s.clan.invite(&f, &waiting);
+    let act = Action::Charter(bytes(&s.env, 9));
+    let id = decide(&s, "heavy", &act, &people, 0);
+    s.clan.apply(&id, &act);
+    assert_eq!(s.clan.charter(), (2, bytes(&s.env, 9)));
+    assert_eq!(
+        s.clan.try_accept(&waiting, &1),
+        Err(Ok(Error::WrongCharter))
+    );
+    s.clan.accept(&waiting, &2);
+    assert_eq!(s.clan.member(&waiting).unwrap().charter, 2);
+}
+
+#[test]
+fn nothing_applies_before_votes_is_named() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let list = vec![
+        &env,
+        Address::generate(&env),
+        Address::generate(&env),
+        Address::generate(&env),
+    ];
+    let id = env.register(Clan, (&list, bytes(&env, 7)));
+    let clan = ClanClient::new(&env, &id);
+    assert_eq!(
+        clan.try_apply(&0, &Action::Nothing),
+        Err(Ok(Error::Binding))
+    );
+}
