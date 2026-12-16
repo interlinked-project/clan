@@ -18,12 +18,19 @@ Status: built and tested on this computer. Not deployed.
 - **Leaving.** A member signs "leave" and is out at once. Nobody is held in.
 - **Roles.** A member declares *partner* or *agent* for themself. The
   *operator* role is given only by a decision.
-- **Weight.** Every member weighs 1. A decision can add extra weight for a
-  role (up to 100). Votes asks the clan for each weight and the total.
+- **Voting.** Members give each item a signed amount (for adds, against takes
+  away) out of their weight; see the votes README. A decision about one
+  action is one item.
+- **Weight.** Every member weighs 1. A decision can add extra weight (up to
+  100) for the operator role only. A role a member declares for themself
+  never adds weight. Votes asks the clan for each weight and the total, and
+  the clan counts every raise so Votes can refuse ballots that would not
+  match the total it counted when the proposal opened.
 - **Decisions.** `apply` carries out a passed decision: give or take away
-  the operator role, remove a member, set a role's extra weight, or put in a
-  new charter. The action must be exactly what members voted on, and Votes
-  lets it run once.
+  the operator role, remove a member, set the operator weight, change the
+  rule of a kind of decision, or put in a new charter. The action must be
+  exactly what members voted on, under its own kind (giving the operator role
+  is `rule`; everything else is `heavy`), and Votes lets it run once.
 - **Records.** One record per member, never a list that grows.
 
 ## Starting it

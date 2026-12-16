@@ -1,4 +1,4 @@
-use soroban_sdk::{contracttype, Address, BytesN};
+use soroban_sdk::{contracttype, Address, BytesN, Symbol};
 
 /// A member sells through an application they own.
 pub const ROLE_PARTNER: u32 = 1;
@@ -18,6 +18,24 @@ pub struct Member {
     pub roles: u32,
     /// The charter version the member signed.
     pub charter: u32,
+}
+
+/// Same shape as Votes' threshold and rule, so they pass between the two.
+#[contracttype]
+#[derive(Clone, Copy, Eq, PartialEq, Debug)]
+pub enum Threshold {
+    Majority,
+    TwoThirds,
+    All,
+    Order,
+}
+
+#[contracttype]
+#[derive(Clone, Copy, Eq, PartialEq, Debug)]
+pub struct Rule {
+    pub threshold: Threshold,
+    pub quorum_pct: u32,
+    pub min_members: u32,
 }
 
 #[contracttype]
@@ -40,8 +58,11 @@ pub enum Action {
     RevokeOperator(Address),
     /// Remove a member.
     Remove(Address),
-    /// Extra weight a role adds to a member's vote (role bit, extra).
-    SetBonus(u32, u32),
+    /// Extra weight the operator role adds to a vote. Only the operator
+    /// role can carry weight: members cannot declare it for themselves.
+    SetBonus(u32),
+    /// The rule (threshold, quorum, minimum) of a kind of decision.
+    SetRule(Symbol, Rule),
     /// A new charter: its fingerprint. The version goes up by one.
     Charter(BytesN<32>),
 }
@@ -55,9 +76,11 @@ pub enum Key {
     Members,
     /// Number of members holding a role bit.
     Holders(u32),
-    Bonus(u32),
+    Bonus,
     Charter,
     CharterVersion,
+    /// Goes up whenever a weight is raised.
+    Epoch,
     Member(Address),
     Invite(Address),
     Open(Address),

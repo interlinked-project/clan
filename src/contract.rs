@@ -1,17 +1,19 @@
 use crate::error::Error;
 use crate::storage::{
-    Action, Invite, Key, Member, ROLES, ROLE_AGENT, ROLE_OPERATOR, ROLE_PARTNER,
+    Action, Invite, Key, Member, Rule, ROLES, ROLE_AGENT, ROLE_OPERATOR,
+    ROLE_PARTNER,
 };
 use soroban_sdk::xdr::ToXdr;
 use soroban_sdk::{
-    contract, contractclient, contractimpl, Address, BytesN, Env, Vec,
+    contract, contractclient, contractimpl, Address, BytesN, Env, Symbol, Vec,
 };
 
 /// What the clan asks of Votes: to mark a passed decision as executed.
 #[contractclient(name = "VotesClient")]
 #[allow(dead_code)]
 pub trait VotesApi {
-    fn consume(env: Env, id: u32, payload: BytesN<32>);
+    fn consume(env: Env, id: u32, kind: Symbol, payload: BytesN<32>);
+    fn set_rule(env: Env, kind: Symbol, rule: Rule);
 }
 
 /// A sponsor may have this many invitations open.
@@ -84,14 +86,28 @@ fn change_roles(env: &Env, who: &Address, mut m: Member, roles: u32) {
     keep(env, &Key::Member(who.clone()), &m);
 }
 
+/// One, plus the operator bonus for an operator. Roles a member declares
+/// for themself never add weight.
 fn weight_of(env: &Env, m: &Member) -> u32 {
-    let mut w = 1;
-    for bit in ROLES {
-        if m.roles & bit != 0 {
-            w += number(env, &Key::Bonus(bit));
-        }
+    if m.roles & ROLE_OPERATOR != 0 {
+        1 + number(env, &Key::Bonus)
+    } else {
+        1
     }
-    w
+}
+
+fn raise_epoch(env: &Env) {
+    keep(env, &Key::Epoch, &(number(env, &Key::Epoch) + 1));
+}
+
+/// The kind of decision an action must be voted on under. Giving the
+/// operator role is ordinary; everything that changes who is in, what
+/// weighs or what binds everyone is heavy.
+fn kind_of(env: &Env, action: &Action) -> Symbol {
+    match action {
+        Action::GrantOperator(_) => Symbol::new(env, "rule"),
+        _ => Symbol::new(env, "heavy"),
+    }
 }
 
 fn version(env: &Env) -> u32 {
@@ -272,12 +288,22 @@ impl Clan {
             .persistent()
             .get(&Key::Votes)
             .ok_or(Error::Binding)?;
-        VotesClient::new(&env, &votes)
-            .consume(&id, &action_hash(&env, &action));
+        if action == Action::Nothing {
+            // The "no" option: there is nothing to carry out.
+            return Ok(());
+        }
+        let kind = kind_of(&env, &action);
+        let hash = action_hash(&env, &action);
+        let client = VotesClient::new(&env, &votes);
+        client.consume(&id, &kind, &hash);
         match action {
             Action::Nothing => {}
             Action::GrantOperator(who) => {
                 let m = need(&env, &who)?;
+                if m.roles & ROLE_OPERATOR == 0 && number(&env, &Key::Bonus) > 0
+                {
+                    raise_epoch(&env);
+                }
                 let roles = m.roles | ROLE_OPERATOR;
                 change_roles(&env, &who, m, roles);
             }
@@ -290,12 +316,16 @@ impl Clan {
                 let m = need(&env, &who)?;
                 leave_now(&env, &who, &m);
             }
-            Action::SetBonus(role, extra) => {
-                if !ROLES.contains(&role) || extra > MAX_BONUS {
+            Action::SetBonus(extra) => {
+                if extra > MAX_BONUS {
                     return Err(Error::BadRole);
                 }
-                keep(&env, &Key::Bonus(role), &extra);
+                if extra > number(&env, &Key::Bonus) {
+                    raise_epoch(&env);
+                }
+                keep(&env, &Key::Bonus, &extra);
             }
+            Action::SetRule(kind, rule) => client.set_rule(&kind, &rule),
             Action::Charter(fingerprint) => {
                 keep(&env, &Key::Charter, &fingerprint);
                 keep(&env, &Key::CharterVersion, &(version(&env) + 1));
@@ -320,12 +350,20 @@ impl Clan {
     }
 
     pub fn total_weight(env: Env) -> u32 {
-        let mut total = number(&env, &Key::Members);
-        for bit in ROLES {
-            total += number(&env, &Key::Holders(bit))
-                * number(&env, &Key::Bonus(bit));
-        }
-        total
+        number(&env, &Key::Members)
+            + number(&env, &Key::Holders(ROLE_OPERATOR))
+                * number(&env, &Key::Bonus)
+    }
+
+    /// Goes up whenever a weight is raised. Votes uses it to refuse new
+    /// ballots on a proposal opened before the raise.
+    pub fn epoch(env: Env) -> u32 {
+        number(&env, &Key::Epoch)
+    }
+
+    /// The first second after the member joined (0 if not a member).
+    pub fn joined(env: Env, who: Address) -> u64 {
+        member(&env, &who).map_or(0, |m| m.since + 1)
     }
 
     pub fn member(env: Env, who: Address) -> Option<Member> {

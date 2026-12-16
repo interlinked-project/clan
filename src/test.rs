@@ -1,4 +1,4 @@
-use crate::{action_hash, Action, Clan, ClanClient, Error};
+use crate::{action_hash, Action, Clan, ClanClient, Error, Rule, Threshold};
 use crate::{ROLE_AGENT, ROLE_OPERATOR, ROLE_PARTNER};
 use soroban_sdk::testutils::{Address as _, Ledger};
 use soroban_sdk::xdr::ToXdr;
@@ -52,6 +52,8 @@ fn setup<'a>(founders: u32) -> Setup<'a> {
     let v = env.register(votes::WASM, (&id, &id, WINDOW, REVEAL, 5u32, rules));
     let votes = votes::Client::new(&env, &v);
     clan.bind_votes(&v);
+    // everyone joined in the second before any proposal opens
+    env.ledger().set_timestamp(1);
     Setup {
         env,
         clan,
@@ -72,7 +74,7 @@ fn salt(env: &Env, n: u8) -> BytesN<32> {
     bytes(env, 100 + n)
 }
 
-/// Everyone in `people` votes `option` (0 = do it) and the decision is
+/// Everyone in `people` votes for (0) or against the action and the decision is
 /// counted. Returns the proposal number.
 fn decide(
     s: &Setup,
@@ -87,16 +89,15 @@ fn decide(
         _ => None,
     };
     let kind = soroban_sdk::Symbol::new(env, kind);
-    let options = vec![
-        env,
-        action_hash(env, action),
-        action_hash(env, &Action::Nothing),
-    ];
+    let options = vec![env, action_hash(env, action)];
+    // 0 = for the action, anything else = against it
+    let amount: i32 = if option == 0 { 100 } else { -100 };
+    let amounts = vec![env, amount];
     let id =
         s.votes
             .propose(&people[0], &kind, &bytes(env, 1), &options, &subject);
     let hash = |who: &Address, n: u8| {
-        let b = (id, who.clone(), option, salt(env, n)).to_xdr(env);
+        let b = (id, who.clone(), amounts.clone(), salt(env, n)).to_xdr(env);
         env.crypto().sha256(&b).to_bytes()
     };
     for (n, who) in people.iter().enumerate() {
@@ -105,7 +106,7 @@ fn decide(
     let now = env.ledger().timestamp();
     env.ledger().set_timestamp(now + WINDOW);
     for (n, who) in people.iter().enumerate() {
-        s.votes.reveal(who, &id, &option, &salt(env, n as u8));
+        s.votes.reveal(who, &id, &amounts, &salt(env, n as u8));
     }
     env.ledger().set_timestamp(now + WINDOW + REVEAL);
     s.votes.finish(&id);
@@ -246,7 +247,6 @@ fn a_decision_grants_the_operator_role_once() {
     let target = people[1].clone();
     let act = Action::GrantOperator(target.clone());
     let id = decide(&s, "rule", &act, &people, 0);
-    assert!(s.clan.try_apply(&id, &Action::Nothing).is_err());
     s.clan.apply(&id, &act);
     assert_eq!(s.clan.member(&target).unwrap().roles, ROLE_OPERATOR);
     assert_eq!(s.clan.holders(&ROLE_OPERATOR), 1);
@@ -265,13 +265,12 @@ fn only_what_was_voted_on_can_be_applied() {
 }
 
 #[test]
-fn a_no_does_nothing() {
+fn a_vote_against_does_nothing() {
     let s = setup(3);
     let people = all(&s);
     let act = Action::GrantOperator(people[1].clone());
     let id = decide(&s, "rule", &act, &people, 1);
     assert!(s.clan.try_apply(&id, &act).is_err());
-    s.clan.apply(&id, &Action::Nothing);
     assert_eq!(s.clan.holders(&ROLE_OPERATOR), 0);
 }
 
@@ -289,21 +288,87 @@ fn a_decision_removes_a_member_who_cannot_vote_on_it() {
 }
 
 #[test]
-fn bonus_by_role_changes_weight_and_total() {
+fn only_operators_carry_extra_weight() {
     let s = setup(3);
     let people = all(&s);
+    // partner and agent are declared by the member, so they weigh nothing
     s.clan.declare(&people[0], &ROLE_PARTNER);
-    s.clan.declare(&people[1], &ROLE_PARTNER);
-    let act = Action::SetBonus(ROLE_PARTNER, 2);
-    let id = decide(&s, "rule", &act, &people, 0);
+    s.clan.declare(&people[0], &ROLE_AGENT);
+    let act = Action::SetBonus(2);
+    let id = decide(&s, "heavy", &act, &people, 0);
     s.clan.apply(&id, &act);
-    assert_eq!(s.clan.weight(&people[0]), 3);
-    assert_eq!(s.clan.weight(&people[2]), 1);
-    assert_eq!(s.clan.total_weight(), 3 + 2 * 2);
-    s.clan.drop_role(&people[0], &ROLE_PARTNER);
-    assert_eq!(s.clan.total_weight(), 3 + 2);
-    s.clan.leave(&people[1]);
-    assert_eq!(s.clan.total_weight(), 2);
+    assert_eq!(s.clan.weight(&people[0]), 1);
+    assert_eq!(s.clan.total_weight(), 3);
+    let grant = Action::GrantOperator(people[1].clone());
+    let id = decide(&s, "rule", &grant, &people, 0);
+    s.clan.apply(&id, &grant);
+    assert_eq!(s.clan.weight(&people[1]), 3);
+    assert_eq!(s.clan.total_weight(), 5);
+    s.clan.drop_role(&people[1], &ROLE_OPERATOR);
+    assert_eq!(s.clan.total_weight(), 3);
+}
+
+#[test]
+fn an_action_must_be_voted_on_under_its_own_kind() {
+    let s = setup(3);
+    let people = all(&s);
+    // a weight change and a removal passed as ordinary decisions
+    for act in [
+        Action::SetBonus(5),
+        Action::Remove(people[2].clone()),
+        Action::Charter(bytes(&s.env, 9)),
+        Action::RevokeOperator(people[1].clone()),
+    ] {
+        let id = decide(&s, "rule", &act, &people[..2], 0);
+        assert!(s.clan.try_apply(&id, &act).is_err());
+    }
+    assert_eq!(s.clan.total_weight(), 3);
+    assert_eq!(s.clan.member_count(), 3);
+    assert_eq!(s.clan.charter().0, 1);
+}
+
+#[test]
+fn raising_a_weight_stops_ballots_on_older_proposals() {
+    let s = setup(3);
+    let people = all(&s);
+    let act = Action::SetBonus(4);
+    let id = decide(&s, "heavy", &act, &people, 0);
+    let before = s.clan.epoch();
+    // a proposal opened before the raise
+    let open_id = s.votes.propose(
+        &people[0],
+        &soroban_sdk::Symbol::new(&s.env, "heavy"),
+        &bytes(&s.env, 1),
+        &vec![&s.env, bytes(&s.env, 2), bytes(&s.env, 3)],
+        &None,
+    );
+    s.clan.apply(&id, &act);
+    assert_eq!(s.clan.epoch(), before + 1);
+    let h = bytes(&s.env, 50);
+    assert!(s.votes.try_commit(&people[0], &open_id, &h).is_err());
+}
+
+#[test]
+fn a_decision_changes_the_rule_for_new_proposals() {
+    let s = setup(3);
+    let people = all(&s);
+    let rule = Rule {
+        threshold: Threshold::All,
+        quorum_pct: 100,
+        min_members: 3,
+    };
+    let kind = soroban_sdk::Symbol::new(&s.env, "rule");
+    let act = Action::SetRule(kind.clone(), rule);
+    let id = decide(&s, "heavy", &act, &people, 0);
+    s.clan.apply(&id, &act);
+    let new = s.votes.propose(
+        &people[0],
+        &kind,
+        &bytes(&s.env, 1),
+        &vec![&s.env, bytes(&s.env, 2), bytes(&s.env, 3)],
+        &None,
+    );
+    assert_eq!(s.votes.proposal(&new).rule.threshold, votes::Threshold::All);
 }
 
 #[test]
