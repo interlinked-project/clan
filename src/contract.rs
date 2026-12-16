@@ -1,7 +1,9 @@
 use crate::error::Error;
 use crate::storage::{Ballot, Key, Proposal, Rule, Rules, Status, Threshold};
 use soroban_sdk::xdr::ToXdr;
-use soroban_sdk::{contract, contractclient, contractimpl, Address, BytesN, Env, Symbol, Vec};
+use soroban_sdk::{
+    contract, contractclient, contractimpl, Address, BytesN, Env, Symbol, Vec,
+};
 
 /// Who may vote and how much their vote weighs. The community's contract
 /// answers this; Votes holds no list and no weight of its own.
@@ -11,26 +13,39 @@ pub trait Electorate {
     fn member_count(env: Env) -> u32;
     fn weight(env: Env, who: Address) -> u32;
     fn total_weight(env: Env) -> u32;
+    /// Goes up whenever any weight is raised.
+    fn epoch(env: Env) -> u32;
+    /// The first second after the member joined. A proposal opened at or
+    /// after that second counts them.
+    fn joined(env: Env, who: Address) -> u64;
 }
 
-/// A ballot that abstains.
-pub const ABSTAIN: u32 = u32::MAX;
-const MAX_OPTIONS: u32 = 8;
+/// Amounts are in hundredths of a weight, so a member of weight 2 may
+/// spend 200 in all, for or against.
+pub const SCALE: i64 = 100;
+const MAX_ITEMS: u32 = 16;
 
 #[contract]
 pub struct Votes;
 
-/// What a member commits: the proposal, the member, the choice and a secret
-/// salt, so that no one can copy another's fingerprint or guess a choice.
+/// What a member commits: the proposal, the member, the amounts given to
+/// each item and a secret salt, so that no one can copy another's
+/// fingerprint or guess a ballot. An empty list is an abstention.
 pub fn ballot_hash(
     env: &Env,
     id: u32,
     member: &Address,
-    option: u32,
+    amounts: &Vec<i32>,
     salt: &BytesN<32>,
 ) -> BytesN<32> {
-    let bytes = (id, member.clone(), option, salt.clone()).to_xdr(env);
+    let bytes = (id, member.clone(), amounts.clone(), salt.clone()).to_xdr(env);
     env.crypto().sha256(&bytes).to_bytes()
+}
+
+/// The fingerprint of a final order: what an executor passes to `consume`
+/// for a decision whose result is an order.
+pub fn order_hash(env: &Env, order: &Vec<u32>) -> BytesN<32> {
+    env.crypto().sha256(&order.clone().to_xdr(env)).to_bytes()
 }
 
 fn rules(env: &Env) -> Rules {
@@ -76,14 +91,54 @@ fn status_of(env: &Env, p: &Proposal) -> Status {
     }
 }
 
-/// Does the winner's weight meet the threshold of the whole weight?
-fn reaches(win: u32, total: u32, t: Threshold) -> bool {
-    let (w, t_) = (win as u64, total as u64);
+/// Does the score meet the threshold of the whole weight?
+fn reaches(score: i64, total: u32, t: Threshold) -> bool {
+    let whole = total as i64 * SCALE;
     match t {
-        Threshold::Majority => w * 2 > t_,
-        Threshold::TwoThirds => w * 3 >= t_ * 2,
-        Threshold::All => w == t_,
+        Threshold::Majority => score * 2 > whole,
+        Threshold::TwoThirds => score * 3 >= whole * 2,
+        Threshold::All => score >= whole,
+        Threshold::Order => true,
     }
+}
+
+/// Is item `a` placed above item `b`? And how was it settled: 0 by score,
+/// 1 by what the heaviest members gave, 2 by the proposer's list.
+fn above(p: &Proposal, a: u32, b: u32) -> (bool, u32) {
+    let (sa, sb) = (p.scores.get_unchecked(a), p.scores.get_unchecked(b));
+    if sa != sb {
+        return (sa > sb, 0);
+    }
+    let (ta, tb) =
+        (p.top_scores.get_unchecked(a), p.top_scores.get_unchecked(b));
+    if ta != tb {
+        return (ta > tb, 1);
+    }
+    (a < b, 2)
+}
+
+/// Puts the items in order, and says how each place was settled.
+fn arrange(env: &Env, p: &mut Proposal) {
+    let mut order: Vec<u32> = Vec::new(env);
+    for item in 0..p.options.len() {
+        let mut at = order.len();
+        while at > 0 && above(p, item, order.get_unchecked(at - 1)).0 {
+            at -= 1;
+        }
+        order.insert(at, item);
+    }
+    let mut settled: Vec<u32> = Vec::new(env);
+    for place in 0..order.len() {
+        if place == 0 {
+            settled.push_back(0);
+        } else {
+            let (a, b) =
+                (order.get_unchecked(place - 1), order.get_unchecked(place));
+            settled.push_back(above(p, a, b).1);
+        }
+    }
+    p.order = order;
+    p.settled = settled;
 }
 
 #[contractimpl]
@@ -114,8 +169,9 @@ impl Votes {
     }
 
     /// Opens a proposal and returns its number. `options` holds, for each
-    /// choice, the fingerprint of what executing it does; a plain yes/no
-    /// proposal has two. The proposer must be a member.
+    /// item, the fingerprint of what happens if it wins. A plain yes/no
+    /// proposal has one item: a member for it gives it weight, a member
+    /// against it takes weight away. The proposer must be a member.
     pub fn propose(
         env: Env,
         proposer: Address,
@@ -130,13 +186,16 @@ impl Votes {
         if !people.is_member(&proposer) {
             return Err(Error::NotMember);
         }
-        if options.len() < 2 || options.len() > MAX_OPTIONS {
+        if options.is_empty() || options.len() > MAX_ITEMS {
             return Err(Error::BadProposal);
         }
         let mut rule = r.rules.get(kind.clone()).ok_or(Error::UnknownKind)?;
         let count = people.member_count();
         if count < r.small {
-            rule.threshold = Threshold::All;
+            if rule.threshold != Threshold::Order {
+                rule.threshold = Threshold::All;
+            }
+            rule.quorum_pct = 100;
         }
         let (mut total, mut heads) = (people.total_weight(), count);
         if let Some(s) = &subject {
@@ -151,9 +210,9 @@ impl Votes {
         let now = env.ledger().timestamp();
         let id: u32 = env.storage().persistent().get(&Key::Next).unwrap();
         env.storage().persistent().set(&Key::Next, &(id + 1));
-        let mut tally = Vec::new(&env);
+        let mut zeros: Vec<i64> = Vec::new(&env);
         for _ in 0..options.len() {
-            tally.push_back(0u32);
+            zeros.push_back(0);
         }
         keep(
             &env,
@@ -168,13 +227,17 @@ impl Votes {
                 ends: now + r.window,
                 reveal_ends: now + r.window + r.reveal_window,
                 rule,
+                epoch: people.epoch(),
                 total,
                 heads,
-                tally,
-                abstained: 0,
+                scores: zeros.clone(),
+                top_weight: 0,
+                top_scores: zeros,
+                taking_part: 0,
                 revealed: 0,
                 done: false,
-                winner: None,
+                order: Vec::new(&env),
+                settled: Vec::new(&env),
                 passed: false,
                 used: false,
             },
@@ -182,10 +245,15 @@ impl Votes {
         Ok(id)
     }
 
-    /// Commits a ballot: the fingerprint of (proposal, member, option, salt).
-    /// It may be replaced until the voting window ends. Nobody can read the
-    /// choice from it.
-    pub fn commit(env: Env, member: Address, id: u32, hash: BytesN<32>) -> Result<(), Error> {
+    /// Commits a ballot: the fingerprint of (proposal, member, amounts,
+    /// salt). It may be replaced until the voting window ends. Nobody can
+    /// read the amounts from it.
+    pub fn commit(
+        env: Env,
+        member: Address,
+        id: u32,
+        hash: BytesN<32>,
+    ) -> Result<(), Error> {
         member.require_auth();
         let r = rules(&env);
         let people = ElectorateClient::new(&env, &r.electorate);
@@ -198,6 +266,14 @@ impl Votes {
         }
         if p.subject.as_ref() == Some(&member) {
             return Err(Error::Conflict);
+        }
+        // The total was counted when the proposal opened. Someone who
+        // joined later, or a weight raised since, is not in that total.
+        if people.joined(&member) > p.opens {
+            return Err(Error::Late);
+        }
+        if people.epoch() != p.epoch {
+            return Err(Error::Changed);
         }
         let key = Key::Ballot(id, member.clone());
         let weight = match env.storage().persistent().get::<_, Ballot>(&key) {
@@ -222,14 +298,17 @@ impl Votes {
         Ok(())
     }
 
-    /// Shows what was committed, once the voting window has ended. A ballot
-    /// that is not shown counts for nothing. Only members count: someone who
-    /// has left cannot reveal.
+    /// Shows what was committed, once the voting window has ended. `amounts`
+    /// has one number for each item, in hundredths of a weight: positive
+    /// adds to the item, negative takes away. For and against together may
+    /// not be more than the member's weight. An empty list abstains. A
+    /// ballot that is not shown counts for nothing. Only members count:
+    /// someone who has left cannot reveal.
     pub fn reveal(
         env: Env,
         member: Address,
         id: u32,
-        option: u32,
+        amounts: Vec<i32>,
         salt: BytesN<32>,
     ) -> Result<(), Error> {
         member.require_auth();
@@ -250,75 +329,114 @@ impl Votes {
         if ballot.revealed {
             return Err(Error::AlreadyRevealed);
         }
-        if option != ABSTAIN && option >= p.options.len() {
+        if ballot_hash(&env, id, &member, &amounts, &salt) != ballot.hash {
             return Err(Error::BadReveal);
         }
-        if ballot_hash(&env, id, &member, option, &salt) != ballot.hash {
-            return Err(Error::BadReveal);
+        let abstain = amounts.is_empty();
+        if !abstain {
+            if amounts.len() != p.options.len() {
+                return Err(Error::BadReveal);
+            }
+            let spent: i64 = amounts.iter().map(|a| (a as i64).abs()).sum();
+            if spent > ballot.weight as i64 * SCALE {
+                return Err(Error::OverBudget);
+            }
         }
         ballot.revealed = true;
         keep(&env, &key, &ballot);
-        if option == ABSTAIN {
-            p.abstained += ballot.weight;
-        } else {
-            let now = p.tally.get_unchecked(option);
-            p.tally.set(option, now + ballot.weight);
+        if !abstain {
+            if ballot.weight > p.top_weight {
+                p.top_weight = ballot.weight;
+                for i in 0..amounts.len() {
+                    p.top_scores.set(i, amounts.get_unchecked(i) as i64);
+                }
+            } else if ballot.weight == p.top_weight {
+                for i in 0..amounts.len() {
+                    let now = p.top_scores.get_unchecked(i);
+                    p.top_scores.set(i, now + amounts.get_unchecked(i) as i64);
+                }
+            }
+            for i in 0..amounts.len() {
+                let now = p.scores.get_unchecked(i);
+                p.scores.set(i, now + amounts.get_unchecked(i) as i64);
+            }
         }
+        p.taking_part += ballot.weight;
         p.revealed += 1;
         keep(&env, &Key::Proposal(id), &p);
         Ok(())
     }
 
-    /// Counts the ballots once the reveal window is over. Anyone may.
+    /// Counts the ballots once the reveal window is over. Anyone may. The
+    /// items are put in order. A decision passes when enough members took
+    /// part and, unless the rule asks only for an order, the first item's
+    /// score reaches the threshold of the whole weight.
     pub fn finish(env: Env, id: u32) -> Result<Status, Error> {
         let mut p = load(&env, id)?;
         match status_of(&env, &p) {
             Status::Closed => {}
-            Status::Voting | Status::Revealing => return Err(Error::WrongPhase),
+            Status::Voting | Status::Revealing => {
+                return Err(Error::WrongPhase)
+            }
             done => return Ok(done),
         }
-        let mut taking_part = p.abstained as u64;
-        let (mut best, mut best_at, mut tie) = (0u32, 0u32, false);
-        for (i, w) in p.tally.iter().enumerate() {
-            taking_part += w as u64;
-            if w > best {
-                (best, best_at, tie) = (w, i as u32, false);
-            } else if w == best && w > 0 {
-                tie = true;
-            }
-        }
-        let enough = taking_part * 100 >= (p.total as u64) * (p.rule.quorum_pct as u64)
+        arrange(&env, &mut p);
+        let enough = (p.taking_part as u64) * 100
+            >= (p.total as u64) * (p.rule.quorum_pct as u64)
             && p.revealed >= p.rule.min_members;
         p.done = true;
-        if enough && !tie && best > 0 && reaches(best, p.total, p.rule.threshold) {
-            p.passed = true;
-            p.winner = Some(best_at);
+        if enough {
+            let first = p.scores.get_unchecked(p.order.get_unchecked(0));
+            p.passed = p.rule.threshold == Threshold::Order
+                || (first > 0 && reaches(first, p.total, p.rule.threshold));
         }
         keep(&env, &Key::Proposal(id), &p);
         Ok(status_of(&env, &p))
     }
 
-    /// Marks a passed decision as executed, once, for exactly the winning
-    /// option's fingerprint. Only the executor may.
-    pub fn consume(env: Env, id: u32, payload: BytesN<32>) -> Result<(), Error> {
+    /// Marks a passed decision as executed, once. For a decision with a
+    /// threshold, `payload` must be the first item's fingerprint; for one
+    /// whose result is an order, the fingerprint of the order (`order_hash`).
+    /// It must have been voted on under `kind`, so a heavy action cannot
+    /// pass as an ordinary one. Only the executor may.
+    pub fn consume(
+        env: Env,
+        id: u32,
+        kind: Symbol,
+        payload: BytesN<32>,
+    ) -> Result<(), Error> {
         let r = rules(&env);
         r.executor.require_auth();
         let mut p = load(&env, id)?;
+        if p.kind != kind {
+            return Err(Error::WrongKind);
+        }
         if p.used {
             return Err(Error::AlreadyUsed);
         }
-        let Some(winner) = p.winner else {
-            return Err(Error::NotPassed);
-        };
         if !p.passed {
             return Err(Error::NotPassed);
         }
-        if p.options.get_unchecked(winner) != payload {
+        let expected = if p.rule.threshold == Threshold::Order {
+            order_hash(&env, &p.order)
+        } else {
+            p.options.get_unchecked(p.order.get_unchecked(0))
+        };
+        if expected != payload {
             return Err(Error::PayloadMismatch);
         }
         p.used = true;
         keep(&env, &Key::Proposal(id), &p);
         Ok(())
+    }
+
+    /// Sets the rule of a kind of decision, for proposals opened from now
+    /// on. Only the executor may, so only by a passed decision.
+    pub fn set_rule(env: Env, kind: Symbol, rule: Rule) {
+        let mut r = rules(&env);
+        r.executor.require_auth();
+        r.rules.set(kind, rule);
+        env.storage().persistent().set(&Key::Rules, &r);
     }
 
     pub fn status(env: Env, id: u32) -> Result<Status, Error> {
@@ -331,7 +449,8 @@ impl Votes {
 
     /// A member's committed fingerprint, if they have committed.
     pub fn ballot_of(env: Env, id: u32, member: Address) -> Option<BytesN<32>> {
-        let b: Option<Ballot> = env.storage().persistent().get(&Key::Ballot(id, member));
+        let b: Option<Ballot> =
+            env.storage().persistent().get(&Key::Ballot(id, member));
         b.map(|b| b.hash)
     }
 }

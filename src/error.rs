@@ -29,4 +29,12 @@ pub enum Error {
     BadProposal = 11,
     /// The member's weight is zero.
     NoWeight = 12,
+    /// The member joined after the proposal opened.
+    Late = 13,
+    /// A weight was raised after the proposal opened.
+    Changed = 14,
+    /// The decision was voted on as another kind.
+    WrongKind = 15,
+    /// The amounts add up to more than the member's weight.
+    OverBudget = 16,
 }

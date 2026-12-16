@@ -10,17 +10,44 @@ may vote and how much each vote weighs. Any community can use it.
 
 1. **Propose.** A member opens a proposal: a kind of decision (the community's
    rules say how it is counted), a fingerprint of the text members read, and
-   two to eight options. Each option has its own fingerprint of what happens
-   if it wins. A yes/no vote has two options.
+   one to sixteen items. Each item has its own fingerprint of what happens if
+   it wins. A yes/no vote has one item.
 2. **Commit.** Until the voting window ends, each member posts the
-   fingerprint of their ballot. Nobody can read a choice from it. A member can
-   post a new one to change their mind. The last one counts.
-3. **Reveal.** After the window, members show what they chose. A ballot that
-   is not shown counts for nothing, not even for the quorum. Someone who has
+   fingerprint of their ballot. Nobody can read it from the fingerprint. A
+   member can post a new one to change their mind. The last one counts.
+3. **Reveal.** After the window, members show their ballot. A ballot that is
+   not shown counts for nothing, not even for the quorum. Someone who has
    left the community can no longer show theirs.
 4. **Finish.** When the reveal time is over, anyone asks for the count.
 
-A member may abstain. An abstention counts toward the quorum, for no option.
+## What a ballot is
+
+A ballot gives each item a **signed amount**, in hundredths of a weight.
+A positive amount adds weight to the item; a negative amount takes weight
+away. For and against share one budget: together they may not be more than the
+member's weight (a member of weight 2 may spend 200). An empty ballot is an
+abstention.
+
+An item's **score** is the sum of all amounts on it. The items are put in
+order by score, highest first. An item below zero stays in the order, at the
+bottom, and is shown as rejected.
+
+| Vote | Ballot |
+|------|--------|
+| Yes or no | One item. Plus for yes, minus for no |
+| Choose one | All the weight on one item |
+| Order tasks | Weight spread over the items, some against |
+
+### Ties between items
+
+Equal scores are settled in this order, and the result says which step
+settled each place (`settled`: 0 score, 1 weight, 2 the proposer's list):
+
+1. The item that the **heaviest** members gave more. The heaviest members are
+   those with the highest weight among everyone who gave a ballot (abstaining
+   members do not count). If several have that weight, their amounts are
+   added.
+2. The item the proposer listed first.
 
 ## When a proposal passes
 
@@ -28,25 +55,31 @@ Each kind of decision has its own rule:
 
 | Part | Meaning |
 |------|---------|
-| Threshold | The winning option needs more than half, two thirds, or all of the **whole** weight of the members, not only of those who voted. A few cannot decide while others are away |
+| Threshold | The first item's score must be more than half, two thirds, or all of the **whole** weight of the members, not only of those who voted. A few cannot decide while others are away. The threshold `Order` asks for none: the result is the order |
 | Quorum | This share of the total weight must have taken part, abstaining included |
 | Minimum members | At least this many different members must have taken part, so one heavy member cannot decide alone |
 
 Also:
 
-- A tie does not pass.
 - Below a number of members the community sets (for example 5), every
-  decision needs everyone.
+  decision with a threshold needs everyone, and every decision needs the full
+  quorum.
 - The person a proposal is about cannot vote on it and is not counted.
-- Weights are counted when the proposal opens. A member's weight is taken when
-  they first commit.
+- The total weight is counted when the proposal opens. A member's own weight
+  is taken when they first commit. To keep the two in step, someone who joined
+  after the proposal opened cannot vote on it, and once any weight has been
+  raised after it opened, no new ballot can be committed (ballots already
+  committed stand). Weights that go down only make the count stricter.
+- The rule of a kind of decision is copied into the proposal when it opens.
+  The executor can change a rule with `set_rule`; only new proposals use it.
 
 ## Doing what was decided
 
 Votes only counts. It does not change anything else. After a proposal passes,
 the community's contract (the "executor") asks Votes to mark it as done, once,
-and only for the fingerprint of the winning option. That is what stops a
-different action being carried out under the vote's name.
+and only for the fingerprint of the first item (or, for an order, of the
+whole order, `order_hash`) and the kind it was voted on under. That is what stops a different action, or a heavy action voted as an
+ordinary one, being carried out under the vote's name.
 
 ## What the community's contract must offer
 
@@ -55,6 +88,8 @@ fn is_member(env: Env, who: Address) -> bool;
 fn member_count(env: Env) -> u32;
 fn weight(env: Env, who: Address) -> u32;
 fn total_weight(env: Env) -> u32;
+fn epoch(env: Env) -> u32;      // goes up whenever a weight is raised
+fn joined(env: Env, who: Address) -> u64; // the second after joining
 ```
 
 A weight is a whole number the community sets, for example by role. Votes
@@ -63,8 +98,8 @@ never decides a weight.
 ## The ballot fingerprint
 
 A member's fingerprint is the SHA-256 of the XDR of a list of four values:
-the proposal number (`u32`), the member's address, the option (`u32`, where
-`4294967295` means abstain), and a secret 32-byte salt. `ballot_hash` in this
+the proposal number (`u32`), the member's address, the amounts (a list of
+`i32`, one for each item; empty means abstain), and a secret 32-byte salt. `ballot_hash` in this
 crate does it.
 
 **Keep the salt on your own device until you reveal.** If you send it to a
@@ -86,9 +121,10 @@ cargo test
 ```
 
 The tests run against a pretend community with weights. They cover weights,
-abstaining, changing a ballot, hidden choices, every phase, quorum, the
-minimum number of members, ties, a small community, the subject, leavers and
-doing what was decided once.
+votes against, orders, every tie-break step, spending limits, abstaining,
+changing a ballot, hidden ballots, every phase, quorum, the minimum number of
+members, a small community, the subject, leavers and doing what was decided
+once.
 
 To build the contract:
 

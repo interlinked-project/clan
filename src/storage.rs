@@ -1,6 +1,7 @@
 use soroban_sdk::{contracttype, Address, BytesN, Map, Symbol, Vec};
 
-/// What share of the whole electorate's weight the winner needs.
+/// What the winning item's score must reach, as a share of the whole
+/// weight, for a decision to pass.
 #[contracttype]
 #[derive(Clone, Copy, Eq, PartialEq, Debug)]
 pub enum Threshold {
@@ -10,6 +11,9 @@ pub enum Threshold {
     TwoThirds,
     /// Everyone.
     All,
+    /// No threshold: the result is an order of the items, not a pass or a
+    /// fail. It exists when enough members took part.
+    Order,
 }
 
 /// The rule of one kind of decision.
@@ -17,8 +21,8 @@ pub enum Threshold {
 #[derive(Clone, Copy, Eq, PartialEq, Debug)]
 pub struct Rule {
     pub threshold: Threshold,
-    /// This share (percent) of the total weight must take part, abstaining
-    /// included.
+    /// This share (percent) of the total weight must have taken part,
+    /// abstaining included.
     pub quorum_pct: u32,
     /// At least this many different members must take part, so that one
     /// heavy member cannot decide alone.
@@ -46,7 +50,7 @@ pub struct Proposal {
     pub kind: Symbol,
     /// Fingerprint of the text members read before they vote.
     pub fingerprint: BytesN<32>,
-    /// For each option, the fingerprint of what is executed if it wins.
+    /// For each item, the fingerprint of what is carried out if it wins.
     pub options: Vec<BytesN<32>>,
     pub proposer: Address,
     /// Who the decision is about, if anyone. They may not vote and are not
@@ -58,18 +62,30 @@ pub struct Proposal {
     /// Ballots may be revealed from `ends` until this time.
     pub reveal_ends: u64,
     pub rule: Rule,
+    /// The electorate's weight counter when the proposal opened.
+    pub epoch: u32,
     /// The weight and the number of members that may vote, counted when the
     /// proposal opened.
     pub total: u32,
     pub heads: u32,
-    /// Revealed weight for each option.
-    pub tally: Vec<u32>,
-    /// Revealed weight that abstained.
-    pub abstained: u32,
+    /// Revealed amounts added up, for each item, in hundredths of a weight.
+    pub scores: Vec<i64>,
+    /// The highest weight among members who revealed a ballot, and what
+    /// only the members of that weight gave each item. It breaks ties.
+    pub top_weight: u32,
+    pub top_scores: Vec<i64>,
+    /// Weight that took part, abstaining included.
+    pub taking_part: u32,
     /// How many members revealed a ballot, abstaining included.
     pub revealed: u32,
     pub done: bool,
-    pub winner: Option<u32>,
+    /// The items from first to last, once counted. Items below zero stay,
+    /// at the bottom.
+    pub order: Vec<u32>,
+    /// For each place in `order`, how it was placed against the one above:
+    /// 0 by score, 1 by the weight of the heaviest members, 2 by the
+    /// proposer's list.
+    pub settled: Vec<u32>,
     pub passed: bool,
     pub used: bool,
 }
