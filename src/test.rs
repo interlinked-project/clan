@@ -433,3 +433,96 @@ fn joining_and_leaving_are_announced() {
     s.clan.leave(&who);
     assert_eq!(s.env.events().all().events().len(), 1);
 }
+
+/// Writes the events of a clan's life as the RPC would give them, so the Go
+/// decoder is tested on what the contracts really emit. Run
+/// `WRITE_FIXTURES=1 cargo test events_fixture` to write the file.
+#[test]
+fn events_fixture() {
+    use soroban_sdk::testutils::Events;
+    use soroban_sdk::xdr::{ContractEventBody, Limits, WriteXdr};
+    let s = setup(3);
+    let mut out = std::vec::Vec::new();
+    let mut take = |name: &str| {
+        for e in s.env.events().all().events() {
+            let ContractEventBody::V0(v) = &e.body;
+            let topics: std::vec::Vec<std::string::String> = v
+                .topics
+                .iter()
+                .map(|t| t.to_xdr_base64(Limits::none()).unwrap())
+                .collect();
+            out.push(std::format!(
+                "{{\"after\":\"{}\",\"topics\":[\"{}\"],\"value\":\"{}\"}}",
+                name,
+                topics.join("\",\""),
+                v.data.to_xdr_base64(Limits::none()).unwrap()
+            ));
+        }
+    };
+    let f = s.founders.get_unchecked(0);
+    let who = Address::generate(&s.env);
+    s.clan.invite(&f, &who);
+    take("invite");
+    s.clan.accept(&who, &1);
+    take("accept");
+    s.clan.declare(&who, &ROLE_PARTNER);
+    take("declare");
+    s.clan.leave(&who);
+    take("leave");
+    let other = Address::generate(&s.env);
+    s.clan.invite(&f, &other);
+    s.clan.withdraw(&f, &other);
+    take("withdraw");
+    let people = all(&s);
+    let act = Action::GrantOperator(people[1].clone());
+    let id = decide(&s, "rule", &act, &people, 0);
+    s.clan.apply(&id, &act);
+    take("apply");
+    let act = Action::Charter(bytes(&s.env, 77));
+    let id = decide(&s, "heavy", &act, &people, 0);
+    s.clan.apply(&id, &act);
+    take("charter");
+    if std::env::var("WRITE_FIXTURES").is_ok() {
+        std::fs::create_dir_all("testdata").unwrap();
+        let body = std::format!("[\n{}\n]\n", out.join(",\n"));
+        std::fs::write("testdata/events.json", body).unwrap();
+    }
+    assert!(out.len() >= 6);
+}
+
+/// Six members, as the first clan would have: what the operator bonus does
+/// to the weights, and that nothing in the contract limits it.
+#[test]
+fn six_members_and_the_operator_bonus() {
+    let s = setup(3);
+    let f = s.founders.get_unchecked(0);
+    let mut people: std::vec::Vec<Address> = s.founders.iter().collect();
+    for _ in 0..3 {
+        people.push(admit(&s, &f));
+    }
+    // they joined in the same second; a proposal needs a later one
+    s.env.ledger().set_timestamp(10);
+    assert_eq!(s.clan.member_count(), 6);
+    assert_eq!(s.clan.total_weight(), 6);
+    // the first operator, and a bonus of 1: weight 2, total 7
+    let op = people[3].clone();
+    let grant = Action::GrantOperator(op.clone());
+    let id = decide(&s, "rule", &grant, &people, 0);
+    s.clan.apply(&id, &grant);
+    assert_eq!(s.clan.weight(&op), 1);
+    let bonus = Action::SetBonus(1);
+    let id = decide(&s, "heavy", &bonus, &people, 0);
+    s.clan.apply(&id, &bonus);
+    assert_eq!(s.clan.weight(&op), 2);
+    assert_eq!(s.clan.total_weight(), 7);
+    // a second and third operator: nothing refuses it, and the three
+    // operators then hold 6 of 9, two thirds of the whole weight
+    for who in [&people[4], &people[5]] {
+        let grant = Action::GrantOperator(who.clone());
+        let id = decide(&s, "rule", &grant, &people, 0);
+        s.clan.apply(&id, &grant);
+    }
+    assert_eq!(s.clan.total_weight(), 9);
+    let held: u32 = people[3..].iter().map(|p| s.clan.weight(p)).sum();
+    assert_eq!(held, 6);
+}
