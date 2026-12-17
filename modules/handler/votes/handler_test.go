@@ -25,7 +25,15 @@ func (l ledger) Proposal(_ context.Context, id int) (votes.Proposal, error) {
 	sum := sha256.Sum256([]byte(l.text))
 	return votes.Proposal{
 		ID: 0, Kind: "rule", Fingerprint: hex.EncodeToString(sum[:]),
-		Status: votes.Voting, Items: []string{}, Scores: []int64{},
+		Status: votes.Voting, Items: []string{hex.EncodeToString(sum[:])},
+		Scores: []int64{},
+	}, nil
+}
+
+func (ledger) Ballots(context.Context, int) ([]votes.BallotInfo, error) {
+	return []votes.BallotInfo{
+		{Account: "GA", Hash: "ab"},
+		{Account: "GB", Hash: "cd", Revealed: true, Amounts: []int32{50}},
 	}, nil
 }
 
@@ -148,5 +156,49 @@ func TestTheListIsNewestFirstAndInTime(t *testing.T) {
 	}
 	if get(t, h, "/proposals?limit=0").Code != 400 {
 		t.Fatal("a bad limit is a 400")
+	}
+}
+
+func TestBallotsAndItems(t *testing.T) {
+	l := ledger{"the text"}
+	p, _ := l.Proposal(context.Background(), 0)
+	h := handler.Handler(l, texts{})
+	w := get(t, h, "/proposals/0/ballots")
+	var b struct{ Ballots []votes.BallotInfo }
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &b) != nil ||
+		len(b.Ballots) != 2 || b.Ballots[0].Amounts != nil ||
+		b.Ballots[1].Amounts[0] != 50 {
+		t.Fatalf("ballots: %d %s", w.Code, w.Body)
+	}
+	for _, c := range []struct{ stored, want string }{
+		{"", `"state":"missing"`},
+		{"another", `"state":"mismatch"`},
+		{"the text", `"state":"ok","title":"the text"`},
+	} {
+		m := texts{}
+		if c.stored != "" {
+			m[p.Fingerprint] = c.stored
+		}
+		w := get(t, handler.Handler(l, m), "/proposals/0/items")
+		if w.Code != 200 || !strings.Contains(w.Body.String(), c.want) {
+			t.Fatalf("items %q: %d %s", c.stored, w.Code, w.Body)
+		}
+	}
+}
+
+func TestTitleAndWrap(t *testing.T) {
+	if got := votes.Title([]byte("\n\n## Build it\nbody")); got != "Build it" {
+		t.Fatalf("title: %q", got)
+	}
+	if votes.Title([]byte{0xff, 0xfe}) != "" {
+		t.Fatal("no title for bytes")
+	}
+	if c := votes.Wrap([]byte("plain")); c.Encoding != "utf8" {
+		t.Fatalf("wrap: %+v", c)
+	}
+	png := []byte("\x89PNG\r\n\x1a\n....")
+	if c := votes.Wrap(png); c.Encoding != "base64" ||
+		c.Type != "image/png" {
+		t.Fatalf("wrap png: %+v", c)
 	}
 }

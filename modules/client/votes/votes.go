@@ -6,8 +6,12 @@ package votes
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"net/http"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/stellar/go/strkey"
 	"github.com/stellar/go/xdr"
@@ -77,11 +81,69 @@ type Ledger interface {
 	Proposal(ctx context.Context, id int) (Proposal, error)
 	// Ballot is the fingerprint, in hex, a member committed; false if none.
 	Ballot(ctx context.Context, id int, who string) (string, bool, error)
+	// Ballots lists who sealed a ballot on a proposal, and, for those who
+	// revealed, what they gave. The contract keeps no list: an
+	// implementation builds it from the committed and revealed events.
+	Ballots(ctx context.Context, id int) ([]BallotInfo, error)
+}
+
+// BallotInfo is one member's ballot on one proposal. Amounts are nil until
+// the member reveals; after that they are public (empty means abstained).
+type BallotInfo struct {
+	Account  string  `json:"account"`
+	Hash     string  `json:"hash"`
+	Revealed bool    `json:"revealed"`
+	Amounts  []int32 `json:"amounts"`
 }
 
 // Text is what the proposal's fingerprint stands for, kept in storage.
 type Text interface {
 	Get(ctx context.Context, fingerprint string) ([]byte, bool, error)
+}
+
+// TextStore is storage a page may also write to. A text is kept under its
+// own fingerprint, so anyone can check that what is served is what was
+// stored, and the ledger never holds a text.
+type TextStore interface {
+	Text
+	// Put keeps the bytes and returns their fingerprint, in hex.
+	Put(ctx context.Context, text []byte) (string, error)
+}
+
+// Content is stored bytes as a page receives them: plain text as it is,
+// anything else as base64, with the type the bytes look like. A page
+// decodes, hashes the bytes and compares with the fingerprint.
+type Content struct {
+	Type     string `json:"type"`
+	Encoding string `json:"encoding"` // utf8 or base64
+	Data     string `json:"data"`
+}
+
+// Wrap puts stored bytes into a Content.
+func Wrap(b []byte) Content {
+	typ := http.DetectContentType(b)
+	if utf8.Valid(b) && strings.HasPrefix(typ, "text/") {
+		return Content{typ, "utf8", string(b)}
+	}
+	return Content{typ, "base64", base64.StdEncoding.EncodeToString(b)}
+}
+
+// Title is the first line of a text, trimmed and without a leading
+// markdown mark, cut to 80 characters; empty for anything but text.
+func Title(b []byte) string {
+	if !utf8.Valid(b) {
+		return ""
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		line = strings.TrimSpace(strings.TrimLeft(line, "# \t"))
+		if line != "" {
+			if r := []rune(line); len(r) > 80 {
+				return string(r[:80])
+			}
+			return line
+		}
+	}
+	return ""
 }
 
 // Check says whether text really is what a proposal's fingerprint stands

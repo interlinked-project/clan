@@ -787,3 +787,18 @@ fn a_backdated_opening_does_not_lock_out_newer_members() {
         Err(Ok(Error::Late))
     );
 }
+
+#[test]
+fn committing_and_revealing_are_announced() {
+    use soroban_sdk::testutils::Events;
+    let s = setup(&[1, 1, 1, 1, 1]);
+    let id = open(&s, symbol_short!("rule"), None);
+    commit(&s, 1, id, YES);
+    assert_eq!(s.env.events().all().events().len(), 1);
+    // a replaced ballot is announced again
+    commit(&s, 1, id, NO);
+    assert_eq!(s.env.events().all().events().len(), 1);
+    at(&s, WINDOW);
+    reveal(&s, 1, id, NO);
+    assert_eq!(s.env.events().all().events().len(), 1);
+}

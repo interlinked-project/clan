@@ -3,13 +3,10 @@
 package votes
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
-	"strings"
-	"unicode/utf8"
 
 	"github.com/interlinked-project/votes/modules/client/votes"
 )
@@ -20,6 +17,8 @@ import (
 //	                                     (?limit=, ?before=<id>, ?status=)
 //	GET /proposals/{n}                   one proposal
 //	GET /proposals/{n}/info              the content members read, as JSON
+//	GET /proposals/{n}/items             each item: title and content
+//	GET /proposals/{n}/ballots           who sealed; what revealed ones gave
 //	GET /proposals/{n}/ballot/{account}  a member's committed fingerprint
 func Handler(l votes.Ledger, texts votes.Text) http.Handler {
 	s := &server{l, texts}
@@ -27,6 +26,8 @@ func Handler(l votes.Ledger, texts votes.Text) http.Handler {
 	mux.HandleFunc("GET /proposals", s.count)
 	mux.HandleFunc("GET /proposals/{n}", s.one)
 	mux.HandleFunc("GET /proposals/{n}/info", s.info)
+	mux.HandleFunc("GET /proposals/{n}/items", s.items)
+	mux.HandleFunc("GET /proposals/{n}/ballots", s.ballots)
 	mux.HandleFunc("GET /proposals/{n}/ballot/{account}", s.ballot)
 	return mux
 }
@@ -132,24 +133,61 @@ func (s *server) info(w http.ResponseWriter, r *http.Request) {
 			http.StatusBadGateway,
 		)
 	default:
-		write(w, content(b))
+		write(w, votes.Wrap(b))
 	}
 }
 
-// content wraps what was stored. Plain text goes as it is; anything else
-// as base64, with the type the bytes look like. The page decodes, then
-// hashes the bytes and compares with the fingerprint.
-func content(b []byte) map[string]string {
-	typ := http.DetectContentType(b)
-	if utf8.Valid(b) && strings.HasPrefix(typ, "text/") {
-		return map[string]string{
-			"type": typ, "encoding": "utf8", "data": string(b),
+// item is what happens if one item wins, with its text if storage has it.
+// State says: ok, missing (not stored) or mismatch (stored bytes do not
+// hash to the fingerprint, so they are not served).
+type item struct {
+	Index       int            `json:"index"`
+	Fingerprint string         `json:"fingerprint"`
+	State       string         `json:"state"`
+	Title       string         `json:"title,omitempty"`
+	Content     *votes.Content `json:"content"`
+}
+
+func (s *server) items(w http.ResponseWriter, r *http.Request) {
+	p, err := s.proposal(r)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	list := []item{}
+	for i, fp := range p.Items {
+		it := item{Index: i, Fingerprint: fp, State: "missing"}
+		b, ok, err := s.texts.Get(r.Context(), fp)
+		switch {
+		case err != nil:
+			fail(w, err)
+			return
+		case ok && !votes.Check(fp, b):
+			it.State = "mismatch"
+		case ok:
+			c := votes.Wrap(b)
+			it.State, it.Title, it.Content = "ok", votes.Title(b), &c
 		}
+		list = append(list, it)
 	}
-	return map[string]string{
-		"type": typ, "encoding": "base64",
-		"data": base64.StdEncoding.EncodeToString(b),
+	write(w, map[string]any{"items": list})
+}
+
+func (s *server) ballots(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.Atoi(r.PathValue("n"))
+	if err != nil {
+		fail(w, errBad)
+		return
 	}
+	list, err := s.l.Ballots(r.Context(), id)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	if list == nil {
+		list = []votes.BallotInfo{}
+	}
+	write(w, map[string]any{"ballots": list})
 }
 
 func (s *server) ballot(w http.ResponseWriter, r *http.Request) {

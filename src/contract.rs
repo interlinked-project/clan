@@ -38,6 +38,28 @@ pub struct Proposed {
     pub reveal_ends: u64,
 }
 
+/// A member sealed a ballot (or replaced it). Only the fingerprint is
+/// public; the amounts follow at the reveal.
+#[contractevent(topics = ["committed"])]
+pub struct Committed {
+    #[topic]
+    pub id: u32,
+    #[topic]
+    pub member: Address,
+    pub hash: BytesN<32>,
+}
+
+/// A member showed a ballot. An empty list is an abstention. Anyone can
+/// list the revealed ballots of a proposal from these events.
+#[contractevent(topics = ["revealed"])]
+pub struct Revealed {
+    #[topic]
+    pub id: u32,
+    #[topic]
+    pub member: Address,
+    pub amounts: Vec<i32>,
+}
+
 /// The count is done: whether it passed.
 #[contractevent(topics = ["counted"])]
 pub struct Counted {
@@ -339,11 +361,12 @@ impl Votes {
             &env,
             &key,
             &Ballot {
-                hash,
+                hash: hash.clone(),
                 weight,
                 revealed: false,
             },
         );
+        Committed { id, member, hash }.publish(&env);
         Ok(())
     }
 
@@ -413,6 +436,12 @@ impl Votes {
         p.taking_part += ballot.weight;
         p.revealed += 1;
         keep(&env, &Key::Proposal(id), &p);
+        Revealed {
+            id,
+            member,
+            amounts,
+        }
+        .publish(&env);
         Ok(())
     }
 
