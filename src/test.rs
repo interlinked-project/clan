@@ -127,6 +127,8 @@ fn open(s: &Setup, kind: Symbol, subject: Option<Address>) -> u32 {
         &hash(&s.env, 1),
         &vec![&s.env, hash(&s.env, 10)],
         &subject,
+        &s.env.ledger().timestamp(),
+        &(s.env.ledger().timestamp() + WINDOW),
     )
 }
 
@@ -138,6 +140,8 @@ fn open_three(s: &Setup, kind: Symbol) -> u32 {
         &hash(&s.env, 1),
         &vec![&s.env, hash(&s.env, 20), hash(&s.env, 21), hash(&s.env, 22)],
         &None,
+        &s.env.ledger().timestamp(),
+        &(s.env.ledger().timestamp() + WINDOW),
     )
 }
 
@@ -445,7 +449,9 @@ fn only_known_kinds_and_members_open_proposals() {
             &symbol_short!("rule"),
             &hash(&s.env, 1),
             &one,
-            &None
+            &None,
+            &s.env.ledger().timestamp(),
+            &(s.env.ledger().timestamp() + WINDOW)
         ),
         Err(Ok(Error::NotMember))
     );
@@ -455,7 +461,9 @@ fn only_known_kinds_and_members_open_proposals() {
             &symbol_short!("nope"),
             &hash(&s.env, 1),
             &one,
-            &None
+            &None,
+            &s.env.ledger().timestamp(),
+            &(s.env.ledger().timestamp() + WINDOW)
         ),
         Err(Ok(Error::UnknownKind))
     );
@@ -466,7 +474,9 @@ fn only_known_kinds_and_members_open_proposals() {
             &symbol_short!("rule"),
             &hash(&s.env, 1),
             &none,
-            &None
+            &None,
+            &s.env.ledger().timestamp(),
+            &(s.env.ledger().timestamp() + WINDOW)
         ),
         Err(Ok(Error::BadProposal))
     );
@@ -699,4 +709,81 @@ fn hex32(s: &str) -> [u8; 32] {
         out[i] = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).unwrap();
     }
     out
+}
+
+/// Proposes with the times given, as the first member.
+fn open_at(s: &Setup, opens: u64, ends: u64) -> Result<u32, Error> {
+    match s.votes.try_propose(
+        &s.people.get_unchecked(0),
+        &symbol_short!("rule"),
+        &hash(&s.env, 1),
+        &vec![&s.env, hash(&s.env, 10)],
+        &None,
+        &opens,
+        &ends,
+    ) {
+        Ok(Ok(id)) => Ok(id),
+        Err(Ok(e)) => Err(e),
+        _ => panic!("unexpected"),
+    }
+}
+
+#[test]
+fn the_proposer_chooses_when_voting_opens_and_ends() {
+    let s = setup(&[1, 1, 1, 1, 1]);
+    s.env.ledger().set_timestamp(1_000_000);
+    // opened in the past: voting runs at once and ends as chosen
+    let past = open_at(&s, 500, 1_000_000 + WINDOW + 7).unwrap();
+    let p = s.votes.proposal(&past);
+    assert_eq!((p.opens, p.ends), (500, 1_000_000 + WINDOW + 7));
+    assert_eq!(p.reveal_ends, p.ends + REVEAL);
+    assert_eq!(s.votes.status(&past), Status::Voting);
+    // opening later: nothing can be committed until then
+    let later = open_at(&s, 1_050_000, 1_050_000 + WINDOW).unwrap();
+    assert_eq!(s.votes.status(&later), Status::Scheduled);
+    let who = s.people.get_unchecked(1);
+    assert_eq!(
+        s.votes.try_commit(&who, &later, &hash(&s.env, 50)),
+        Err(Ok(Error::WrongPhase))
+    );
+    at(&s, 1_050_000);
+    assert_eq!(s.votes.status(&later), Status::Voting);
+    s.votes.commit(&who, &later, &hash(&s.env, 50));
+}
+
+#[test]
+fn the_finish_cannot_be_too_soon_or_in_the_past() {
+    let s = setup(&[1, 1, 1, 1, 1]);
+    s.env.ledger().set_timestamp(1_000_000);
+    let now = 1_000_000;
+    // in the past, and shorter than the window from now
+    assert_eq!(open_at(&s, now, now - 1), Err(Error::BadTime));
+    assert_eq!(open_at(&s, now, now + WINDOW - 1), Err(Error::BadTime));
+    assert!(open_at(&s, now, now + WINDOW).is_ok());
+    // a late opening must also last the window from its own start
+    assert_eq!(
+        open_at(&s, now + 5000, now + 5000 + WINDOW - 1),
+        Err(Error::BadTime)
+    );
+    // a backdated opening gives no shortcut: still a window from now
+    assert_eq!(open_at(&s, 5, now + WINDOW - 1), Err(Error::BadTime));
+}
+
+#[test]
+fn a_backdated_opening_does_not_lock_out_newer_members() {
+    let s = setup(&[1, 1, 1, 1, 1]);
+    s.env.ledger().set_timestamp(1_000);
+    let newer = Address::generate(&s.env);
+    s.clan.add(&newer, &1); // joins at 1_000, before the proposal is made
+    s.env.ledger().set_timestamp(2_000);
+    let id = open_at(&s, 10, 2_000 + WINDOW).unwrap();
+    s.votes.commit(&newer, &id, &hash(&s.env, 50));
+    // joining after the proposal was made is still too late
+    s.env.ledger().set_timestamp(3_000);
+    let after = Address::generate(&s.env);
+    s.clan.add(&after, &1);
+    assert_eq!(
+        s.votes.try_commit(&after, &id, &hash(&s.env, 51)),
+        Err(Ok(Error::Late))
+    );
 }

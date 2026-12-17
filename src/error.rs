@@ -37,4 +37,6 @@ pub enum Error {
     WrongKind = 15,
     /// The amounts add up to more than the member's weight.
     OverBudget = 16,
+    /// The finish is too soon: voting must last at least the rule's window.
+    BadTime = 17,
 }

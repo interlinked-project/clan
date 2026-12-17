@@ -32,6 +32,8 @@ pub struct Rule {
 #[contracttype]
 #[derive(Clone, Copy, Eq, PartialEq, Debug)]
 pub enum Status {
+    /// Chosen to open later; nothing can be committed yet.
+    Scheduled,
     /// Members may commit and change their ballot.
     Voting,
     /// Members show what they committed.
@@ -56,7 +58,10 @@ pub struct Proposal {
     /// Who the decision is about, if anyone. They may not vote and are not
     /// counted.
     pub subject: Option<Address>,
+    /// When voting opens. The proposer chooses it: it may be in the past.
     pub opens: u64,
+    /// When the proposal was made. Who joined after this cannot vote.
+    pub made: u64,
     /// Ballots may be committed and changed until this time.
     pub ends: u64,
     /// Ballots may be revealed from `ends` until this time.

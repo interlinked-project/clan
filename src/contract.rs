@@ -33,6 +33,7 @@ pub struct Proposed {
     #[topic]
     pub id: u32,
     pub kind: Symbol,
+    pub opens: u64,
     pub ends: u64,
     pub reveal_ends: u64,
 }
@@ -109,6 +110,8 @@ fn status_of(env: &Env, p: &Proposal) -> Status {
         } else {
             Status::Failed
         }
+    } else if now < p.opens {
+        Status::Scheduled
     } else if now < p.ends {
         Status::Voting
     } else if now < p.reveal_ends {
@@ -199,6 +202,10 @@ impl Votes {
     /// item, the fingerprint of what happens if it wins. A plain yes/no
     /// proposal has one item: a member for it gives it weight, a member
     /// against it takes weight away. The proposer must be a member.
+    /// `opens` is when voting opens and may be in the past. `ends` is when
+    /// it finishes: at least the rule's window after the later of now and
+    /// `opens`. Revealing lasts `reveal_window` after that.
+    #[allow(clippy::too_many_arguments)]
     pub fn propose(
         env: Env,
         proposer: Address,
@@ -206,6 +213,8 @@ impl Votes {
         fingerprint: BytesN<32>,
         options: Vec<BytesN<32>>,
         subject: Option<Address>,
+        opens: u64,
+        ends: u64,
     ) -> Result<u32, Error> {
         proposer.require_auth();
         let r = rules(&env);
@@ -235,6 +244,10 @@ impl Votes {
             return Err(Error::BadProposal);
         }
         let now = env.ledger().timestamp();
+        if ends < opens.max(now).saturating_add(r.window) {
+            return Err(Error::BadTime);
+        }
+        let reveal_ends = ends.saturating_add(r.reveal_window);
         let id: u32 = env.storage().persistent().get(&Key::Next).unwrap();
         env.storage().persistent().set(&Key::Next, &(id + 1));
         let mut zeros: Vec<i64> = Vec::new(&env);
@@ -250,9 +263,10 @@ impl Votes {
                 options,
                 proposer,
                 subject,
-                opens: now,
-                ends: now + r.window,
-                reveal_ends: now + r.window + r.reveal_window,
+                opens,
+                made: now,
+                ends,
+                reveal_ends,
                 rule,
                 epoch: people.epoch(),
                 total,
@@ -272,8 +286,9 @@ impl Votes {
         Proposed {
             id,
             kind,
-            ends: now + r.window,
-            reveal_ends: now + r.window + r.reveal_window,
+            opens,
+            ends,
+            reveal_ends,
         }
         .publish(&env);
         Ok(id)
@@ -301,9 +316,9 @@ impl Votes {
         if p.subject.as_ref() == Some(&member) {
             return Err(Error::Conflict);
         }
-        // The total was counted when the proposal opened. Someone who
+        // The total was counted when the proposal was made. Someone who
         // joined later, or a weight raised since, is not in that total.
-        if people.joined(&member) > p.opens {
+        if people.joined(&member) > p.made {
             return Err(Error::Late);
         }
         if people.epoch() != p.epoch {

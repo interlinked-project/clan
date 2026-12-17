@@ -16,7 +16,8 @@ import (
 
 // Handler serves, below whatever path it is mounted at:
 //
-//	GET /proposals                       how many there are
+//	GET /proposals                       how many, and the newest ones
+//	                                     (?limit=, ?before=<id>, ?status=)
 //	GET /proposals/{n}                   one proposal
 //	GET /proposals/{n}/info              the content members read, as JSON
 //	GET /proposals/{n}/ballot/{account}  a member's committed fingerprint
@@ -35,13 +36,73 @@ type server struct {
 	texts votes.Text
 }
 
+// summary is one line of the list: what a page needs to place a proposal
+// in time. Everything else is one call away.
+type summary struct {
+	ID          int    `json:"id"`
+	Kind        string `json:"kind"`
+	Status      string `json:"status"`
+	Fingerprint string `json:"fingerprint"`
+	Proposer    string `json:"proposer"`
+	Opens       int64  `json:"opens"`
+	Ends        int64  `json:"ends"`
+	RevealEnds  int64  `json:"reveal_ends"`
+	// Due is the next moment something is due: the end of voting, then
+	// the end of revealing; 0 when nothing is waiting for time.
+	Due int64 `json:"due"`
+}
+
+func due(p votes.Proposal) int64 {
+	switch p.Status {
+	case votes.Scheduled:
+		return p.Opens
+	case votes.Voting:
+		return p.Ends
+	case votes.Revealing:
+		return p.RevealEnds
+	}
+	return 0
+}
+
+// count answers with the number of proposals and a page of them, newest
+// first (they are numbered in the order they were opened).
 func (s *server) count(w http.ResponseWriter, r *http.Request) {
 	n, err := s.l.Count(r.Context())
 	if err != nil {
 		fail(w, err)
 		return
 	}
-	write(w, map[string]int{"count": n})
+	q := r.URL.Query()
+	limit, before := 20, n
+	if v := q.Get("limit"); v != "" {
+		if limit, err = strconv.Atoi(v); err != nil || limit < 1 {
+			fail(w, errBad)
+			return
+		}
+		limit = min(limit, 100)
+	}
+	if v := q.Get("before"); v != "" {
+		if before, err = strconv.Atoi(v); err != nil {
+			fail(w, errBad)
+			return
+		}
+	}
+	list := []summary{}
+	for id := min(before, n) - 1; id >= 0 && len(list) < limit; id-- {
+		p, err := s.l.Proposal(r.Context(), id)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		if st := q.Get("status"); st != "" && st != string(p.Status) {
+			continue
+		}
+		list = append(list, summary{
+			p.ID, p.Kind, string(p.Status), p.Fingerprint, p.Proposer,
+			p.Opens, p.Ends, p.RevealEnds, due(p),
+		})
+	}
+	write(w, map[string]any{"count": n, "proposals": list})
 }
 
 func (s *server) one(w http.ResponseWriter, r *http.Request) {

@@ -23,6 +23,7 @@ var ErrNotFound = errors.New("no such proposal")
 type Status string
 
 const (
+	Scheduled Status = "scheduled"
 	Voting    Status = "voting"
 	Revealing Status = "revealing"
 	Closed    Status = "closed"
@@ -45,24 +46,27 @@ type Proposal struct {
 	Kind        string `json:"kind"`
 	Fingerprint string `json:"fingerprint"` // of the text, in hex
 	// Items are the fingerprints, in hex, of what happens if each wins.
-	Items      []string `json:"items"`
-	Proposer   string   `json:"proposer"`
-	Subject    string   `json:"subject,omitempty"`
-	Opens      int64    `json:"opens"`
-	Ends       int64    `json:"ends"`
-	RevealEnds int64    `json:"reveal_ends"`
-	Rule       Rule     `json:"rule"`
-	Total      int      `json:"total_weight"`
-	Heads      int      `json:"members"`
-	Status     Status   `json:"status"`
-	Scores     []int64  `json:"scores"`
-	TakingPart int      `json:"taking_part"`
-	Revealed   int      `json:"revealed"`
-	Order      []int    `json:"order"`
-	Settled    []int    `json:"settled"`
-	Passed     bool     `json:"passed"`
-	Used       bool     `json:"used"`
-	HasOrder   bool     `json:"counted"`
+	Items    []string `json:"items"`
+	Proposer string   `json:"proposer"`
+	Subject  string   `json:"subject,omitempty"`
+	// Opens is chosen by the proposer and may be in the past.
+	Opens int64 `json:"opens"`
+	// Made is when the proposal was made; later joiners cannot vote.
+	Made       int64   `json:"made"`
+	Ends       int64   `json:"ends"`
+	RevealEnds int64   `json:"reveal_ends"`
+	Rule       Rule    `json:"rule"`
+	Total      int     `json:"total_weight"`
+	Heads      int     `json:"members"`
+	Status     Status  `json:"status"`
+	Scores     []int64 `json:"scores"`
+	TakingPart int     `json:"taking_part"`
+	Revealed   int     `json:"revealed"`
+	Order      []int   `json:"order"`
+	Settled    []int   `json:"settled"`
+	Passed     bool    `json:"passed"`
+	Used       bool    `json:"used"`
+	HasOrder   bool    `json:"counted"`
 }
 
 // Ledger reads the votes contract.
