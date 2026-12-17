@@ -22,7 +22,8 @@ func main() {
 		show()
 		return
 	}
-	body := "# Test keys for the first clan on testnet. No value. Not committed.\n"
+	body := "# Test keys for the first clan on testnet. No value. " +
+		"Not committed.\n"
 	for _, n := range names {
 		kp, err := keypair.Random()
 		if err != nil {
