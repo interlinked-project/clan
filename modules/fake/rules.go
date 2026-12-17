@@ -98,6 +98,7 @@ func (c *Chain) role(who string, add bool, role string) error {
 
 func (c *Chain) propose(
 	who, kind, fp string, items []string, subject string,
+	opens, ends int64,
 ) (int, error) {
 	if _, ok := c.members[who]; !ok {
 		return 0, errors.New("not a member")
@@ -115,6 +116,9 @@ func (c *Chain) propose(
 		}
 		rule.QuorumPct = 100
 	}
+	if ends < max(opens, c.now)+c.window {
+		return 0, errors.New("voting must last at least the window")
+	}
 	total, heads := c.total(), len(c.members)
 	if m, ok := c.members[subject]; ok && subject != "" {
 		total -= c.weightOf(m)
@@ -128,8 +132,8 @@ func (c *Chain) propose(
 		topScores: make([]int64, len(items))}
 	p.Proposal = votes.Proposal{
 		ID: id, Kind: kind, Fingerprint: fp, Items: items, Proposer: who,
-		Subject: subject, Opens: c.now, Ends: c.now + c.window,
-		RevealEnds: c.now + c.window + c.reveal, Rule: rule,
+		Subject: subject, Opens: opens, Made: c.now, Ends: ends,
+		RevealEnds: ends + c.reveal, Rule: rule,
 		Total: total, Heads: heads, Scores: make([]int64, len(items)),
 		Order: []int{}, Settled: []int{},
 	}
@@ -161,7 +165,7 @@ func (c *Chain) commit(who string, id int, hash string) error {
 		return errors.New("not the time to commit")
 	case p.Subject == who:
 		return errors.New("you may not vote on a decision about yourself")
-	case m.since+1 > p.Opens:
+	case m.since+1 > p.Made:
 		return errors.New("you joined after this proposal opened")
 	case c.epoch != p.epoch:
 		return errors.New("a weight was raised after this proposal opened")

@@ -93,9 +93,15 @@ fn decide(
     // 0 = for the action, anything else = against it
     let amount: i32 = if option == 0 { 100 } else { -100 };
     let amounts = vec![env, amount];
-    let id =
-        s.votes
-            .propose(&people[0], &kind, &bytes(env, 1), &options, &subject);
+    let id = s.votes.propose(
+        &people[0],
+        &kind,
+        &bytes(env, 1),
+        &options,
+        &subject,
+        &env.ledger().timestamp(),
+        &(env.ledger().timestamp() + WINDOW),
+    );
     let hash = |who: &Address, n: u8| {
         let b = (id, who.clone(), amounts.clone(), salt(env, n)).to_xdr(env);
         env.crypto().sha256(&b).to_bytes()
@@ -341,6 +347,8 @@ fn raising_a_weight_stops_ballots_on_older_proposals() {
         &bytes(&s.env, 1),
         &vec![&s.env, bytes(&s.env, 2), bytes(&s.env, 3)],
         &None,
+        &s.env.ledger().timestamp(),
+        &(s.env.ledger().timestamp() + WINDOW),
     );
     s.clan.apply(&id, &act);
     assert_eq!(s.clan.epoch(), before + 1);
@@ -367,6 +375,8 @@ fn a_decision_changes_the_rule_for_new_proposals() {
         &bytes(&s.env, 1),
         &vec![&s.env, bytes(&s.env, 2), bytes(&s.env, 3)],
         &None,
+        &s.env.ledger().timestamp(),
+        &(s.env.ledger().timestamp() + WINDOW),
     );
     assert_eq!(s.votes.proposal(&new).rule.threshold, votes::Threshold::All);
 }

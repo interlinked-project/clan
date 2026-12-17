@@ -30,7 +30,7 @@ func run(
 	for i := range list {
 		list[i] = fp(byte(i + 1))
 	}
-	id, err := c.propose(Address(1), kind, fp(9), list, "")
+	id, err := openNow(c, kind, list)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +150,7 @@ func TestASmallClanNeedsEveryone(t *testing.T) {
 func TestSomeoneWhoJoinedLateCannotVote(t *testing.T) {
 	c := clanOf(t, 4)
 	c.Advance(10)
-	id, err := c.propose(Address(1), "rule", fp(9), []string{fp(1)}, "")
+	id, err := openNow(c, "rule", []string{fp(1)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +164,7 @@ func TestSomeoneWhoJoinedLateCannotVote(t *testing.T) {
 func TestOverBudgetAndWrongSaltAreRefused(t *testing.T) {
 	c := clanOf(t, 5)
 	c.Advance(10)
-	id, _ := c.propose(Address(1), "rule", fp(9), []string{fp(1)}, "")
+	id, _ := openNow(c, "rule", []string{fp(1)})
 	var salt [32]byte
 	h, _ := votes.BallotHash(uint32(id), Address(2), []int32{500}, salt)
 	if err := c.commit(Address(2), id, hex.EncodeToString(h[:])); err != nil {
@@ -183,7 +183,7 @@ func TestOverBudgetAndWrongSaltAreRefused(t *testing.T) {
 func TestTheClockMovesTheStatus(t *testing.T) {
 	c := clanOf(t, 4)
 	c.Advance(10)
-	id, _ := c.propose(Address(1), "rule", fp(9), []string{fp(1)}, "")
+	id, _ := openNow(c, "rule", []string{fp(1)})
 	status := func() votes.Status {
 		p, _ := c.Proposal(context.Background(), id)
 		return p.Status
@@ -203,3 +203,38 @@ func TestTheClockMovesTheStatus(t *testing.T) {
 
 var _ api.Notices = (*Chain)(nil)
 var _ api.Relayer = (*Chain)(nil)
+
+// openNow proposes as member 1, opening now and lasting the window.
+func openNow(c *Chain, kind string, items []string) (int, error) {
+	return c.propose(
+		Address(1), kind, fp(9), items, "", c.now, c.now+c.window)
+}
+
+func TestTheProposerChoosesTheTimes(t *testing.T) {
+	c := clanOf(t, 4)
+	c.Advance(1000)
+	w := c.window
+	one := []string{fp(1)}
+	// a past opening is fine; the finish still lasts the window from now
+	id, err := c.propose(Address(1), "rule", fp(9), one, "", 5, c.now+w)
+	if err != nil || c.status(c.props[id]) != votes.Voting {
+		t.Fatalf("past opening: %v", err)
+	}
+	// too short, or already past, is refused
+	for _, ends := range []int64{c.now - 1, c.now + w - 1} {
+		if _, err := c.propose(
+			Address(1), "rule", fp(9), one, "", c.now, ends); err == nil {
+			t.Fatalf("finish %d must be refused", ends)
+		}
+	}
+	// a later opening is scheduled until its time
+	later := c.now + 500
+	id, err = c.propose(Address(1), "rule", fp(9), one, "", later, later+w)
+	if err != nil || c.status(c.props[id]) != votes.Scheduled {
+		t.Fatalf("later opening: %v", err)
+	}
+	c.Advance(500)
+	if c.status(c.props[id]) != votes.Voting {
+		t.Fatal("it opens at its time")
+	}
+}

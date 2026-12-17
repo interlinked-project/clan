@@ -19,10 +19,14 @@ type Request struct {
 	Fingerprint string   `json:"fingerprint,omitempty"`
 	Items       []string `json:"items,omitempty"`
 	Subject     string   `json:"subject,omitempty"`
-	Hash        string   `json:"hash,omitempty"`
-	Amounts     []int32  `json:"amounts,omitempty"`
-	Salt        string   `json:"salt,omitempty"`
-	Action      *Action  `json:"action,omitempty"`
+	// Opens is when voting opens (may be in the past); Ends when it
+	// finishes. Both are seconds, and both are needed to propose.
+	Opens   *int64  `json:"opens,omitempty"`
+	Ends    int64   `json:"ends,omitempty"`
+	Hash    string  `json:"hash,omitempty"`
+	Amounts []int32 `json:"amounts,omitempty"`
+	Salt    string  `json:"salt,omitempty"`
+	Action  *Action `json:"action,omitempty"`
 }
 
 // Action is what a passed decision does. Type is grant_operator,
@@ -154,6 +158,12 @@ func (s *Services) proposeCall(
 	if err := need(isHex32(r.Fingerprint), "fingerprint"); err != nil {
 		return Call{}, "", err
 	}
+	if err := need(r.Opens != nil, "opens"); err != nil {
+		return Call{}, "", err
+	}
+	if err := need(r.Ends > *r.Opens, "ends"); err != nil {
+		return Call{}, "", err
+	}
 	n := len(r.Items)
 	if err := need(n >= 1 && n <= 16, "items"); err != nil {
 		return Call{}, "", err
@@ -166,12 +176,14 @@ func (s *Services) proposeCall(
 	words := fmt.Sprintf("Open a %q proposal with %d item(s). The text "+
 		"members read has fingerprint %s.", r.Kind, len(r.Items),
 		r.Fingerprint[:12])
+	words += fmt.Sprintf(" Voting opens at %d and finishes at %d "+
+		"(seconds).", *r.Opens, r.Ends)
 	if r.Subject != "" {
 		words += fmt.Sprintf(" It is about %s, who cannot vote on it.",
 			r.Subject)
 	}
-	return votes("propose", r.Kind, r.Fingerprint, r.Items, r.Subject),
-		words, nil
+	return votes("propose", r.Kind, r.Fingerprint, r.Items, r.Subject,
+		*r.Opens, r.Ends), words, nil
 }
 
 func (s *Services) applyCall(r Request) (Call, string, error) {

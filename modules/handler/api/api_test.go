@@ -175,8 +175,10 @@ func TestAVoteFromOpeningToApplying(t *testing.T) {
 	text := "Give " + r.who[1] + " the operator role."
 	textFp := r.chain.Text(text)
 	item := fp("c")
+	now := r.chain.Now()
 	if c := r.do(api.Request{Account: r.who[0], Do: "propose", Kind: "rule",
-		Fingerprint: textFp, Items: []string{item}}); c != 200 {
+		Fingerprint: textFp, Items: []string{item}, Opens: &now,
+		Ends: now + 3*24*3600}); c != 200 {
 		t.Fatalf("propose: %d", c)
 	}
 	var p votes.Proposal
@@ -256,5 +258,19 @@ func TestAVoteFromOpeningToApplying(t *testing.T) {
 	if c := r.do(api.Request{Account: r.who[0], Do: "apply", ID: 0,
 		Action: act}); c != 422 {
 		t.Fatalf("twice: %d", c)
+	}
+}
+
+func TestProposingNeedsBothTimes(t *testing.T) {
+	r := newRig(t, 4)
+	now := r.chain.Now()
+	req := api.Request{Account: r.who[0], Do: "propose", Kind: "rule",
+		Fingerprint: fp("a"), Items: []string{fp("c")}}
+	if c := r.do(req); c != 422 {
+		t.Fatalf("no times: %d", c)
+	}
+	req.Opens, req.Ends = &now, now
+	if c := r.do(req); c != 422 {
+		t.Fatalf("finish not after the opening: %d", c)
 	}
 }

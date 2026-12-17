@@ -37,7 +37,10 @@ func Demo() (*Chain, []Secret) {
 		for i := range list {
 			list[i] = c.Text(text + " / item " + string(rune('A'+i)))
 		}
-		id, _ := c.propose(Address(byte(n)), kind, c.Text(text), list, "")
+		id, _ := c.propose(
+			Address(byte(n)), kind, c.Text(text), list, "",
+			c.now, c.now+c.window,
+		)
 		return id
 	}
 	vote := func(id int, member int, amounts []int32) {

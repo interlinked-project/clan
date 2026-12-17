@@ -221,6 +221,8 @@ func (c *Chain) status(p *prop) votes.Status {
 		return votes.Passed
 	case p.HasOrder:
 		return votes.Failed
+	case c.now < p.Opens:
+		return votes.Scheduled
 	case c.now < p.Ends:
 		return votes.Voting
 	case c.now < p.RevealEnds:
@@ -321,12 +323,14 @@ func (c *Chain) do(account string, call api.Call) error {
 		var p struct {
 			kind, fp, subject string
 			items             []string
+			opens, ends       int64
 		}
 		if err := errors.Join(at(1, &p.kind), at(2, &p.fp), at(3, &p.items),
-			at(4, &p.subject)); err != nil {
+			at(4, &p.subject), at(5, &p.opens), at(6, &p.ends)); err != nil {
 			return err
 		}
-		_, err := c.propose(who, p.kind, p.fp, p.items, p.subject)
+		_, err := c.propose(
+			who, p.kind, p.fp, p.items, p.subject, p.opens, p.ends)
 		return err
 	case "commit":
 		var id int
