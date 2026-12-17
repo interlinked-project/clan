@@ -5,7 +5,8 @@ use crate::storage::{
 };
 use soroban_sdk::xdr::ToXdr;
 use soroban_sdk::{
-    contract, contractclient, contractimpl, Address, BytesN, Env, Symbol, Vec,
+    contract, contractclient, contractevent, contractimpl, Address, BytesN,
+    Env, Symbol, Vec,
 };
 
 /// What the clan asks of Votes: to mark a passed decision as executed.
@@ -14,6 +15,58 @@ use soroban_sdk::{
 pub trait VotesApi {
     fn consume(env: Env, id: u32, kind: Symbol, payload: BytesN<32>);
     fn set_rule(env: Env, kind: Symbol, rule: Rule);
+}
+
+/// What the ledger tells anyone who listens. The clan keeps no list of
+/// members, so a client builds one from these and a bot sends notices from
+/// them.
+#[contractevent(topics = ["joined"])]
+pub struct Joined {
+    #[topic]
+    pub member: Address,
+    pub sponsor: Address,
+}
+
+#[contractevent(topics = ["left"])]
+pub struct Left {
+    #[topic]
+    pub member: Address,
+    /// True when the clan removed them by a decision.
+    pub removed: bool,
+}
+
+#[contractevent(topics = ["invited"])]
+pub struct Invited {
+    #[topic]
+    pub invitee: Address,
+    pub sponsor: Address,
+}
+
+#[contractevent(topics = ["withdrawn"])]
+pub struct Withdrawn {
+    #[topic]
+    pub invitee: Address,
+    pub sponsor: Address,
+}
+
+#[contractevent(topics = ["roles"])]
+pub struct Roles {
+    #[topic]
+    pub member: Address,
+    pub roles: u32,
+}
+
+#[contractevent(topics = ["charter"])]
+pub struct CharterChanged {
+    #[topic]
+    pub version: u32,
+    pub fingerprint: BytesN<32>,
+}
+
+#[contractevent(topics = ["applied"])]
+pub struct Applied {
+    #[topic]
+    pub id: u32,
 }
 
 /// A sponsor may have this many invitations open.
@@ -60,6 +113,11 @@ fn join(env: &Env, who: &Address, m: &Member) {
     keep(env, &Key::Member(who.clone()), m);
     keep(env, &Key::Members, &(number(env, &Key::Members) + 1));
     count_roles(env, m.roles, true);
+    Joined {
+        member: who.clone(),
+        sponsor: m.sponsor.clone(),
+    }
+    .publish(env);
 }
 
 fn count_roles(env: &Env, roles: u32, up: bool) {
@@ -73,7 +131,12 @@ fn count_roles(env: &Env, roles: u32, up: bool) {
 }
 
 /// Removes the member and their count. Their record is gone.
-fn leave_now(env: &Env, who: &Address, m: &Member) {
+fn leave_now(env: &Env, who: &Address, m: &Member, removed: bool) {
+    Left {
+        member: who.clone(),
+        removed,
+    }
+    .publish(env);
     env.storage().persistent().remove(&Key::Member(who.clone()));
     keep(env, &Key::Members, &(number(env, &Key::Members) - 1));
     count_roles(env, m.roles, false);
@@ -84,6 +147,11 @@ fn change_roles(env: &Env, who: &Address, mut m: Member, roles: u32) {
     m.roles = roles;
     count_roles(env, roles, true);
     keep(env, &Key::Member(who.clone()), &m);
+    Roles {
+        member: who.clone(),
+        roles,
+    }
+    .publish(env);
 }
 
 /// One, plus the operator bonus for an operator. Roles a member declares
@@ -174,7 +242,7 @@ impl Clan {
         if member(&env, &invitee).is_some() {
             return Err(Error::AlreadyMember);
         }
-        let key = Key::Invite(invitee);
+        let key = Key::Invite(invitee.clone());
         if env.storage().persistent().has(&key) {
             return Err(Error::InviteOpen);
         }
@@ -185,7 +253,15 @@ impl Clan {
         }
         keep(&env, &open, &(n + 1));
         let at = env.ledger().timestamp();
-        keep(&env, &key, &Invite { sponsor, at });
+        keep(
+            &env,
+            &key,
+            &Invite {
+                sponsor: sponsor.clone(),
+                at,
+            },
+        );
+        Invited { invitee, sponsor }.publish(&env);
         Ok(())
     }
 
@@ -196,7 +272,7 @@ impl Clan {
         invitee: Address,
     ) -> Result<(), Error> {
         sponsor.require_auth();
-        let key = Key::Invite(invitee);
+        let key = Key::Invite(invitee.clone());
         let i: Invite = env
             .storage()
             .persistent()
@@ -206,8 +282,9 @@ impl Clan {
             return Err(Error::NoInvite);
         }
         env.storage().persistent().remove(&key);
-        let open = Key::Open(sponsor);
+        let open = Key::Open(sponsor.clone());
         keep(&env, &open, &(number(&env, &open) - 1));
+        Withdrawn { invitee, sponsor }.publish(&env);
         Ok(())
     }
 
@@ -250,7 +327,7 @@ impl Clan {
     pub fn leave(env: Env, who: Address) -> Result<(), Error> {
         who.require_auth();
         let m = need(&env, &who)?;
-        leave_now(&env, &who, &m);
+        leave_now(&env, &who, &m, false);
         Ok(())
     }
 
@@ -296,6 +373,7 @@ impl Clan {
         let hash = action_hash(&env, &action);
         let client = VotesClient::new(&env, &votes);
         client.consume(&id, &kind, &hash);
+        Applied { id }.publish(&env);
         match action {
             Action::Nothing => {}
             Action::GrantOperator(who) => {
@@ -314,7 +392,7 @@ impl Clan {
             }
             Action::Remove(who) => {
                 let m = need(&env, &who)?;
-                leave_now(&env, &who, &m);
+                leave_now(&env, &who, &m, true);
             }
             Action::SetBonus(extra) => {
                 if extra > MAX_BONUS {
@@ -329,6 +407,11 @@ impl Clan {
             Action::Charter(fingerprint) => {
                 keep(&env, &Key::Charter, &fingerprint);
                 keep(&env, &Key::CharterVersion, &(version(&env) + 1));
+                CharterChanged {
+                    version: version(&env),
+                    fingerprint,
+                }
+                .publish(&env);
             }
         }
         Ok(())

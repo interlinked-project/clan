@@ -407,3 +407,19 @@ fn nothing_applies_before_votes_is_named() {
         Err(Ok(Error::Binding))
     );
 }
+
+#[test]
+fn joining_and_leaving_are_announced() {
+    use soroban_sdk::testutils::Events;
+    let s = setup(3);
+    let f = s.founders.get_unchecked(0);
+    let who = Address::generate(&s.env);
+    s.clan.invite(&f, &who);
+    assert_eq!(s.env.events().all().events().len(), 1);
+    s.clan.accept(&who, &1);
+    assert_eq!(s.env.events().all().events().len(), 1);
+    s.clan.declare(&who, &ROLE_PARTNER);
+    assert_eq!(s.env.events().all().events().len(), 1);
+    s.clan.leave(&who);
+    assert_eq!(s.env.events().all().events().len(), 1);
+}
