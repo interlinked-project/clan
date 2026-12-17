@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/interlinked-project/votes/modules/client/votes"
@@ -66,7 +67,7 @@ func TestReadsAndMistakes(t *testing.T) {
 	if get(t, h, "/proposals/x").Code != 400 {
 		t.Fatal("a bad number is a 400")
 	}
-	if w := get(t, h, "/proposals/0/text"); w.Body.String() != "the text" {
+	if w := get(t, h, "/proposals/0/info"); !strings.Contains(w.Body.String(), `"data":"the text"`) {
 		t.Fatalf("text: %q", w.Body)
 	}
 	if get(t, h, "/proposals/0/ballot/GABC").Code != 200 {
@@ -78,11 +79,11 @@ func TestATextThatDoesNotMatchItsFingerprintIsNotServed(t *testing.T) {
 	l := ledger{"the text"}
 	p, _ := l.Proposal(context.Background(), 0)
 	h := handler.Handler(l, texts{p.Fingerprint: "another text"})
-	if w := get(t, h, "/proposals/0/text"); w.Code != http.StatusBadGateway {
+	if w := get(t, h, "/proposals/0/info"); w.Code != http.StatusBadGateway {
 		t.Fatalf("a swapped text must not be served: %d", w.Code)
 	}
 	h = handler.Handler(l, texts{})
-	if get(t, h, "/proposals/0/text").Code != 404 {
+	if get(t, h, "/proposals/0/info").Code != 404 {
 		t.Fatal("a missing text is a 404")
 	}
 }

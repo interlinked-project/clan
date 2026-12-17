@@ -3,10 +3,13 @@
 package votes
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/interlinked-project/votes/modules/client/votes"
 )
@@ -15,14 +18,14 @@ import (
 //
 //	GET /proposals                       how many there are
 //	GET /proposals/{n}                   one proposal
-//	GET /proposals/{n}/text              the text members read
+//	GET /proposals/{n}/info              the content members read, as JSON
 //	GET /proposals/{n}/ballot/{account}  a member's committed fingerprint
 func Handler(l votes.Ledger, texts votes.Text) http.Handler {
 	s := &server{l, texts}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /proposals", s.count)
 	mux.HandleFunc("GET /proposals/{n}", s.one)
-	mux.HandleFunc("GET /proposals/{n}/text", s.text)
+	mux.HandleFunc("GET /proposals/{n}/info", s.info)
 	mux.HandleFunc("GET /proposals/{n}/ballot/{account}", s.ballot)
 	return mux
 }
@@ -50,7 +53,7 @@ func (s *server) one(w http.ResponseWriter, r *http.Request) {
 	write(w, p)
 }
 
-func (s *server) text(w http.ResponseWriter, r *http.Request) {
+func (s *server) info(w http.ResponseWriter, r *http.Request) {
 	p, err := s.proposal(r)
 	if err != nil {
 		fail(w, err)
@@ -68,8 +71,23 @@ func (s *server) text(w http.ResponseWriter, r *http.Request) {
 			http.StatusBadGateway,
 		)
 	default:
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		_, _ = w.Write(b)
+		write(w, content(b))
+	}
+}
+
+// content wraps what was stored. Plain text goes as it is; anything else
+// as base64, with the type the bytes look like. The page decodes, then
+// hashes the bytes and compares with the fingerprint.
+func content(b []byte) map[string]string {
+	typ := http.DetectContentType(b)
+	if utf8.Valid(b) && strings.HasPrefix(typ, "text/") {
+		return map[string]string{
+			"type": typ, "encoding": "utf8", "data": string(b),
+		}
+	}
+	return map[string]string{
+		"type": typ, "encoding": "base64",
+		"data": base64.StdEncoding.EncodeToString(b),
 	}
 }
 
