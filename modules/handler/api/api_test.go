@@ -186,11 +186,11 @@ func TestAVoteFromOpeningToApplying(t *testing.T) {
 	}
 	// the text is served and checked against its fingerprint
 	resp, _ := http.Get(r.srv.URL + base + "votes/" + votesID +
-		"/proposals/0/text")
-	var got bytes.Buffer
-	_, _ = got.ReadFrom(resp.Body)
-	if got.String() != text {
-		t.Fatalf("text: %q", got.String())
+		"/proposals/0/info")
+	var got struct{ Type, Encoding, Data string }
+	_ = json.NewDecoder(resp.Body).Decode(&got)
+	if got.Data != text || got.Encoding != "utf8" {
+		t.Fatalf("info: %+v", got)
 	}
 	// three members commit "for" with their own salts
 	salts := map[string][32]byte{}
