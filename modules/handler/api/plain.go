@@ -105,12 +105,17 @@ func (s *Services) plain(r Request) (Call, string, error) {
 			(r.Do == "drop_role" && r.Role == "operator"), "role"); err != nil {
 			return Call{}, "", err
 		}
-		verb := "Say that you are a"
-		if r.Do == "drop_role" {
-			verb = "Stop being a"
+		art := "a"
+		if r.Role == "agent" || r.Role == "operator" {
+			art = "an"
 		}
-		return clan(r.Do, r.Role), fmt.Sprintf("%s %s. A role you say "+
-			"yourself adds no weight to your vote.", verb, r.Role), nil
+		if r.Do == "drop_role" {
+			return clan(r.Do, r.Role), fmt.Sprintf(
+				"Stop being %s %s.", art, r.Role), nil
+		}
+		return clan(r.Do, r.Role), fmt.Sprintf("Say that you are %s %s. "+
+			"A role you say yourself adds no weight to your vote.",
+			art, r.Role), nil
 	case "propose":
 		return s.proposeCall(r, votes)
 	case "commit":

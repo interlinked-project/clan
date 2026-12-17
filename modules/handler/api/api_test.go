@@ -274,3 +274,8 @@ func TestProposingNeedsBothTimes(t *testing.T) {
 		t.Fatalf("finish not after the opening: %d", c)
 	}
 }
+
+func jsonDecode(resp *http.Response, into any) error {
+	defer resp.Body.Close()
+	return json.NewDecoder(resp.Body).Decode(into)
+}

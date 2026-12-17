@@ -74,7 +74,7 @@ type Services struct {
 	VotesID string
 	Clan    clan.Ledger
 	Votes   votes.Ledger
-	Texts   votes.Text
+	Texts   votes.TextStore
 	Notices Notices
 	Builder Builder // optional
 	Relay   Relayer
@@ -84,15 +84,19 @@ type Services struct {
 //
 //	clan/{clan}/...    see the clan handler
 //	votes/{votes}/...  see the votes handler
+//	texts              POST the bytes, get their fingerprint (see texts.go)
+//	texts/{hash}       GET the stored bytes as JSON, checked against the hash
 //	notices            ?since=<cursor>&limit=<n>
 //	tx/prepare         POST a Request, get a Prepared
 //	tx/relay           POST a Signed, get {"hash": ...}
 func New(s Services) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/api/v1/clan/"+s.ClanID+"/", http.StripPrefix(
-		"/api/v1/clan/"+s.ClanID, clanhttp.Handler(s.Clan)))
+		"/api/v1/clan/"+s.ClanID, clanhttp.Handler(s.Clan, s.Texts)))
 	mux.Handle("/api/v1/votes/"+s.VotesID+"/", http.StripPrefix(
 		"/api/v1/votes/"+s.VotesID, voteshttp.Handler(s.Votes, s.Texts)))
+	mux.HandleFunc("POST /api/v1/texts", s.putText)
+	mux.HandleFunc("GET /api/v1/texts/{fingerprint}", s.getText)
 	mux.HandleFunc("GET /api/v1/notices", s.notices)
 	mux.HandleFunc("POST /api/v1/tx/prepare", s.prepare)
 	mux.HandleFunc("POST /api/v1/tx/relay", s.relay)

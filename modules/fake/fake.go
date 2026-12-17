@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strconv"
 	"sync"
 
@@ -38,11 +39,13 @@ type ballot struct {
 	hash     string
 	weight   int
 	revealed bool
+	amounts  []int32
 }
 
 type prop struct {
 	votes.Proposal
 	ballots   map[string]*ballot
+	sealed    []string // who committed, in the order they first did
 	topWeight int
 	topScores []int64
 	epoch     int
@@ -190,6 +193,58 @@ func (c *Chain) Get(_ context.Context, fp string) ([]byte, bool, error) {
 	defer c.mu.Unlock()
 	b, ok := c.texts[fp]
 	return b, ok, nil
+}
+
+// Put implements votes.TextStore.
+func (c *Chain) Put(_ context.Context, b []byte) (string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	sum := sha256.Sum256(b)
+	h := hex.EncodeToString(sum[:])
+	c.texts[h] = append([]byte{}, b...)
+	return h, nil
+}
+
+// Ballots implements votes.Ledger.
+func (c *Chain) Ballots(
+	_ context.Context, id int,
+) ([]votes.BallotInfo, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if id < 0 || id >= len(c.props) {
+		return nil, votes.ErrNotFound
+	}
+	p := c.props[id]
+	list := []votes.BallotInfo{}
+	for _, who := range p.sealed {
+		b := p.ballots[who]
+		info := votes.BallotInfo{Account: who, Hash: b.hash}
+		if b.revealed {
+			info.Revealed = true
+			info.Amounts = append([]int32{}, b.amounts...)
+		}
+		list = append(list, info)
+	}
+	return list, nil
+}
+
+// Invitations implements clan.Ledger.
+func (c *Chain) Invitations(context.Context) ([]clan.Invitation, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	list := []clan.Invitation{}
+	for who, i := range c.invites {
+		list = append(list, clan.Invitation{
+			Invitee: who, Sponsor: i.sponsor, At: i.at,
+		})
+	}
+	sort.Slice(list, func(a, b int) bool {
+		if list[a].At != list[b].At {
+			return list[a].At < list[b].At
+		}
+		return list[a].Invitee < list[b].Invitee
+	})
+	return list, nil
 }
 
 // Since implements api.Notices.

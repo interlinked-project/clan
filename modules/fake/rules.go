@@ -174,6 +174,7 @@ func (c *Chain) commit(who string, id int, hash string) error {
 	if !ok {
 		b = &ballot{weight: c.weightOf(m)}
 		p.ballots[who] = b
+		p.sealed = append(p.sealed, who)
 	}
 	b.hash = hash
 	return nil
@@ -219,6 +220,7 @@ func (c *Chain) revealBallot(
 		}
 	}
 	b.revealed = true
+	b.amounts = append([]int32{}, amounts...)
 	if !abstain {
 		switch {
 		case b.weight > p.topWeight:

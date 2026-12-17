@@ -57,6 +57,13 @@ type Member struct {
 	Charter int      `json:"charter"` // the version they signed
 }
 
+// Invitation is an open invitation.
+type Invitation struct {
+	Invitee string `json:"invitee"`
+	Sponsor string `json:"sponsor"`
+	At      int64  `json:"at"`
+}
+
 // Ledger reads the clan contract.
 type Ledger interface {
 	Info(ctx context.Context) (Info, error)
@@ -65,4 +72,8 @@ type Ledger interface {
 	// Members lists the accounts. The contract keeps no list: an
 	// implementation builds it from the contract's events.
 	Members(ctx context.Context) ([]string, error)
+	// Invitations lists the invitations that are open. The contract keeps
+	// no list either: it is built from the invited, withdrawn and joined
+	// events.
+	Invitations(ctx context.Context) ([]Invitation, error)
 }
