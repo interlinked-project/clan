@@ -802,3 +802,47 @@ fn committing_and_revealing_are_announced() {
     reveal(&s, 1, id, NO);
     assert_eq!(s.env.events().all().events().len(), 1);
 }
+
+/// Writes the events of one full vote as the RPC would give them, so the Go
+/// decoder is tested on what the contract really emits. Run
+/// `WRITE_FIXTURES=1 cargo test events_fixture` to write the file.
+#[test]
+fn events_fixture() {
+    use soroban_sdk::testutils::Events;
+    use soroban_sdk::xdr::{ContractEventBody, Limits, WriteXdr};
+    let s = setup(&[1, 1, 1, 1, 1]);
+    let mut out = std::vec::Vec::new();
+    let mut take = |name: &str| {
+        for e in s.env.events().all().events() {
+            let ContractEventBody::V0(v) = &e.body;
+            let topics: std::vec::Vec<std::string::String> = v
+                .topics
+                .iter()
+                .map(|t| t.to_xdr_base64(Limits::none()).unwrap())
+                .collect();
+            out.push(std::format!(
+                "{{\"after\":\"{}\",\"topics\":[\"{}\"],\"value\":\"{}\"}}",
+                name,
+                topics.join("\",\""),
+                v.data.to_xdr_base64(Limits::none()).unwrap()
+            ));
+        }
+    };
+    s.env.ledger().set_timestamp(1_000);
+    let id = open(&s, symbol_short!("rule"), None);
+    take("propose");
+    commit(&s, 1, id, &[50]);
+    take("commit");
+    at(&s, 1_000 + WINDOW);
+    reveal(&s, 1, id, &[50]);
+    take("reveal");
+    at(&s, 1_000 + WINDOW + REVEAL);
+    s.votes.finish(&id);
+    take("finish");
+    if std::env::var("WRITE_FIXTURES").is_ok() {
+        std::fs::create_dir_all("testdata").unwrap();
+        let body = std::format!("[\n{}\n]\n", out.join(",\n"));
+        std::fs::write("testdata/events.json", body).unwrap();
+    }
+    assert_eq!(out.len(), 4);
+}
