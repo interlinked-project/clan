@@ -648,3 +648,55 @@ fn an_order_is_executed_by_its_fingerprint() {
     s.votes.consume(&id, &kind, &order_hash(&s.env, &order));
     assert_eq!(s.votes.status(&id), Status::Used);
 }
+
+#[test]
+fn proposals_are_counted_and_announced() {
+    use soroban_sdk::testutils::Events;
+    let s = setup(&[1, 1, 1, 1, 1]);
+    assert_eq!(s.votes.proposal_count(), 0);
+    let id = open(&s, symbol_short!("rule"), None);
+    // opening, counting and executing each announce themselves once
+    assert_eq!(s.env.events().all().events().len(), 1);
+    assert_eq!(s.votes.proposal_count(), 1);
+    let ballots: Ballots = &[(0, YES), (1, YES), (2, YES)];
+    run(&s, id, ballots);
+    assert_eq!(s.env.events().all().events().len(), 1);
+    s.votes
+        .consume(&id, &symbol_short!("rule"), &hash(&s.env, 10));
+    assert_eq!(s.env.events().all().events().len(), 1);
+}
+
+/// Fixed vectors, so every client (Go, page) can check it makes the same
+/// fingerprints as the contract.
+#[test]
+fn fingerprints_match_the_published_vectors() {
+    let env = Env::default();
+    let who = Address::from_str(
+        &env,
+        "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF",
+    );
+    let amounts = vec![&env, 100i32, -50, 0];
+    let salt = BytesN::from_array(&env, &[9u8; 32]);
+    let h = ballot_hash(&env, 7, &who, &amounts, &salt);
+    assert_eq!(
+        h.to_array(),
+        hex32(
+            "af86602c229dc2efb8ef2bf4028ca4300740c46dd964337924405d185fdd2f2a"
+        )
+    );
+    let o = order_hash(&env, &vec![&env, 2u32, 0, 1]);
+    assert_eq!(
+        o.to_array(),
+        hex32(
+            "5dce2fe3acebbc3e1baac9dc14055323e291a7b926f693cf51670aa88531da03"
+        )
+    );
+}
+
+fn hex32(s: &str) -> [u8; 32] {
+    let mut out = [0u8; 32];
+    for i in 0..32 {
+        out[i] = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).unwrap();
+    }
+    out
+}

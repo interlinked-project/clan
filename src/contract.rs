@@ -2,7 +2,8 @@ use crate::error::Error;
 use crate::storage::{Ballot, Key, Proposal, Rule, Rules, Status, Threshold};
 use soroban_sdk::xdr::ToXdr;
 use soroban_sdk::{
-    contract, contractclient, contractimpl, Address, BytesN, Env, Symbol, Vec,
+    contract, contractclient, contractevent, contractimpl, Address, BytesN,
+    Env, Symbol, Vec,
 };
 
 /// Who may vote and how much their vote weighs. The community's contract
@@ -24,6 +25,32 @@ pub trait Electorate {
 /// spend 200 in all, for or against.
 pub const SCALE: i64 = 100;
 const MAX_ITEMS: u32 = 16;
+
+/// What the ledger tells anyone who listens. Operators turn these into the
+/// notices a bot sends.
+#[contractevent(topics = ["proposed"])]
+pub struct Proposed {
+    #[topic]
+    pub id: u32,
+    pub kind: Symbol,
+    pub ends: u64,
+    pub reveal_ends: u64,
+}
+
+/// The count is done: whether it passed.
+#[contractevent(topics = ["counted"])]
+pub struct Counted {
+    #[topic]
+    pub id: u32,
+    pub passed: bool,
+}
+
+/// A passed decision was carried out.
+#[contractevent(topics = ["executed"])]
+pub struct Executed {
+    #[topic]
+    pub id: u32,
+}
 
 #[contract]
 pub struct Votes;
@@ -218,7 +245,7 @@ impl Votes {
             &env,
             &Key::Proposal(id),
             &Proposal {
-                kind,
+                kind: kind.clone(),
                 fingerprint,
                 options,
                 proposer,
@@ -242,6 +269,13 @@ impl Votes {
                 used: false,
             },
         );
+        Proposed {
+            id,
+            kind,
+            ends: now + r.window,
+            reveal_ends: now + r.window + r.reveal_window,
+        }
+        .publish(&env);
         Ok(id)
     }
 
@@ -391,6 +425,11 @@ impl Votes {
                 || (first > 0 && reaches(first, p.total, p.rule.threshold));
         }
         keep(&env, &Key::Proposal(id), &p);
+        Counted {
+            id,
+            passed: p.passed,
+        }
+        .publish(&env);
         Ok(status_of(&env, &p))
     }
 
@@ -427,6 +466,7 @@ impl Votes {
         }
         p.used = true;
         keep(&env, &Key::Proposal(id), &p);
+        Executed { id }.publish(&env);
         Ok(())
     }
 
@@ -437,6 +477,11 @@ impl Votes {
         r.executor.require_auth();
         r.rules.set(kind, rule);
         env.storage().persistent().set(&Key::Rules, &r);
+    }
+
+    /// How many proposals have been opened; their numbers are 0 up to this.
+    pub fn proposal_count(env: Env) -> u32 {
+        env.storage().persistent().get(&Key::Next).unwrap_or(0)
     }
 
     pub fn status(env: Env, id: u32) -> Result<Status, Error> {
