@@ -90,6 +90,9 @@ func (c *Chain) role(who string, add bool, role string) error {
 		m.roles |= bit
 	} else {
 		m.roles &^= bit
+		if m.standing == bit { // giving up the role gives up its weight
+			m.standing = 0
+		}
 	}
 	c.emit("roles", map[string]any{
 		"member": who, "roles": clan.RoleNames(m.roles)})
@@ -314,7 +317,7 @@ func arrange(p *prop) {
 
 // kindOf is the kind of decision an action must be voted on under.
 func kindOf(a api.Action) string {
-	if a.Type == "grant_operator" {
+	if a.Type == "grant_role" && a.Role == clan.Operator {
 		return "rule"
 	}
 	return "heavy"
@@ -341,33 +344,52 @@ func (c *Chain) applyAction(id int, a api.Action) error {
 	return nil
 }
 
-func (c *Chain) run(a api.Action) error {
-	switch a.Type {
-	case "grant_operator", "revoke_operator":
-		m, ok := c.members[a.Who]
-		if !ok {
-			return errors.New("not a member")
-		}
-		if a.Type == "grant_operator" {
-			if m.roles&clan.OperatorBit == 0 && c.bonus > 0 {
-				c.epoch++
-			}
-			m.roles |= clan.OperatorBit
-		} else {
-			m.roles &^= clan.OperatorBit
-		}
-		c.emit("roles", map[string]any{
-			"member": a.Who, "roles": clan.RoleNames(m.roles)})
-	case "remove":
-		return c.leave(a.Who, true)
-	case "set_bonus":
-		if a.Extra < 0 || a.Extra > maxBonus {
-			return errors.New("bad bonus")
-		}
-		if a.Extra > c.bonus {
+// runRole gives a member the one role that carries weight, or takes it.
+func (c *Chain) runRole(a api.Action) error {
+	m, ok := c.members[a.Who]
+	bit := clan.RoleBit(a.Role)
+	switch {
+	case !ok:
+		return errors.New("not a member")
+	case bit == 0:
+		return errors.New("bad role")
+	case a.Type == "grant_role" && m.standing != 0:
+		return errors.New("the member holds a role that carries weight")
+	case a.Type == "revoke_role" && m.standing != bit:
+		return errors.New("the member does not hold that role")
+	}
+	if a.Type == "grant_role" {
+		if c.roleWeight(bit) > 1 {
 			c.epoch++
 		}
-		c.bonus = a.Extra
+		m.roles |= bit
+		m.standing = bit
+	} else {
+		if bit == clan.OperatorBit { // the operator role exists by decision
+			m.roles &^= bit
+		}
+		m.standing = 0
+	}
+	c.emit("roles", map[string]any{
+		"member": a.Who, "roles": clan.RoleNames(m.roles)})
+	return nil
+}
+
+func (c *Chain) run(a api.Action) error {
+	switch a.Type {
+	case "grant_role", "revoke_role":
+		return c.runRole(a)
+	case "remove":
+		return c.leave(a.Who, true)
+	case "set_role_weight":
+		bit := clan.RoleBit(a.Role)
+		if bit == 0 || a.Weight < 1 || a.Weight > maxWeight {
+			return errors.New("bad role or weight")
+		}
+		if a.Weight > c.roleWeight(bit) {
+			c.epoch++
+		}
+		c.weights[bit] = a.Weight
 	case "set_rule":
 		c.rules[a.Kind] = votes.Rule{Threshold: a.Threshold,
 			QuorumPct: a.QuorumPct, MinMembers: a.MinMembers}

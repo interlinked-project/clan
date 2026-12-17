@@ -32,6 +32,19 @@ func RoleNames(bits int) []string {
 	return names
 }
 
+// RoleBit is the bit of a role name, 0 for a name that is not a role.
+func RoleBit(name string) int {
+	switch name {
+	case Partner:
+		return PartnerBit
+	case Agent:
+		return AgentBit
+	case Operator:
+		return OperatorBit
+	}
+	return 0
+}
+
 // Charter is the text members signed, by version and fingerprint.
 type Charter struct {
 	Version     int    `json:"version"`
@@ -53,8 +66,11 @@ type Member struct {
 	Sponsor string   `json:"sponsor"`
 	Since   int64    `json:"since"`
 	Roles   []string `json:"roles"`
-	Weight  int      `json:"weight"`
-	Charter int      `json:"charter"` // the version they signed
+	// Standing is the one role a decision of the clan gave the member, or
+	// empty. Only it carries weight; a role a member declares does not.
+	Standing string `json:"standing"`
+	Weight   int    `json:"weight"`
+	Charter  int    `json:"charter"` // the version they signed
 }
 
 // Invitation is an open invitation.

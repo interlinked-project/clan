@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/interlinked-project/clan/modules/client/clan"
 )
 
 // Request is what a member wants to do. Which fields matter depends on Do.
@@ -29,12 +31,13 @@ type Request struct {
 	Action  *Action `json:"action,omitempty"`
 }
 
-// Action is what a passed decision does. Type is grant_operator,
-// revoke_operator, remove, set_bonus, set_rule or charter.
+// Action is what a passed decision does. Type is grant_role, revoke_role,
+// set_role_weight, remove, set_rule or charter.
 type Action struct {
 	Type        string `json:"type"`
 	Who         string `json:"who,omitempty"`
-	Extra       int    `json:"extra,omitempty"`
+	Role        string `json:"role,omitempty"`
+	Weight      int    `json:"weight,omitempty"`
 	Kind        string `json:"kind,omitempty"`
 	Threshold   string `json:"threshold,omitempty"`
 	QuorumPct   int    `json:"quorum_pct,omitempty"`
@@ -198,14 +201,25 @@ func (s *Services) applyCall(r Request) (Call, string, error) {
 	}
 	var what string
 	switch a.Type {
-	case "grant_operator":
-		what = "give the operator role to " + a.Who
-	case "revoke_operator":
-		what = "take the operator role from " + a.Who
+	case "grant_role", "revoke_role":
+		if err := need(clan.RoleBit(a.Role) != 0, "action.role"); err != nil {
+			return Call{}, "", err
+		}
+		if a.Type == "grant_role" {
+			what = fmt.Sprintf("give the %s role to %s. It weighs what the "+
+				"clan set for that role", a.Role, a.Who)
+		} else {
+			what = fmt.Sprintf("take the %s role from %s", a.Role, a.Who)
+		}
+	case "set_role_weight":
+		ok := clan.RoleBit(a.Role) != 0 && a.Weight >= 1 && a.Weight <= 100
+		if err := need(ok, "action.role and weight (1 to 100)"); err != nil {
+			return Call{}, "", err
+		}
+		what = fmt.Sprintf("make a member who holds the %s role weigh %d",
+			a.Role, a.Weight)
 	case "remove":
 		what = "remove " + a.Who + " from the clan"
-	case "set_bonus":
-		what = fmt.Sprintf("make an operator's vote weigh 1 + %d", a.Extra)
 	case "set_rule":
 		what = fmt.Sprintf("set the rule of %q decisions to %s, quorum %d%%, "+
 			"at least %d members", a.Kind, a.Threshold, a.QuorumPct,

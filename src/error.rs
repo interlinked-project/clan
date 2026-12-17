@@ -23,4 +23,8 @@ pub enum Error {
     Binding = 8,
     /// The sponsor is no longer a member.
     SponsorGone = 9,
+    /// The member already holds a role that carries weight; one at a time.
+    HasStanding = 10,
+    /// The member does not hold that role.
+    NoStanding = 11,
 }

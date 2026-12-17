@@ -90,9 +90,11 @@ fn decide(
     };
     let kind = soroban_sdk::Symbol::new(env, kind);
     let options = vec![env, action_hash(env, action)];
-    // 0 = for the action, anything else = against it
-    let amount: i32 = if option == 0 { 100 } else { -100 };
-    let amounts = vec![env, amount];
+    // 0 = for the action, anything else = against it; each gives the whole
+    // of their own weight
+    let sign: i32 = if option == 0 { 1 } else { -1 };
+    let amounts_of =
+        |who: &Address| vec![env, sign * 100 * s.clan.weight(who) as i32];
     let id = s.votes.propose(
         &people[0],
         &kind,
@@ -103,7 +105,7 @@ fn decide(
         &(env.ledger().timestamp() + WINDOW),
     );
     let hash = |who: &Address, n: u8| {
-        let b = (id, who.clone(), amounts.clone(), salt(env, n)).to_xdr(env);
+        let b = (id, who.clone(), amounts_of(who), salt(env, n)).to_xdr(env);
         env.crypto().sha256(&b).to_bytes()
     };
     for (n, who) in people.iter().enumerate() {
@@ -112,7 +114,8 @@ fn decide(
     let now = env.ledger().timestamp();
     env.ledger().set_timestamp(now + WINDOW);
     for (n, who) in people.iter().enumerate() {
-        s.votes.reveal(who, &id, &amounts, &salt(env, n as u8));
+        s.votes
+            .reveal(who, &id, &amounts_of(who), &salt(env, n as u8));
     }
     env.ledger().set_timestamp(now + WINDOW + REVEAL);
     s.votes.finish(&id);
@@ -251,7 +254,7 @@ fn a_decision_grants_the_operator_role_once() {
     let s = setup(3);
     let people = all(&s);
     let target = people[1].clone();
-    let act = Action::GrantOperator(target.clone());
+    let act = Action::GrantRole(ROLE_OPERATOR, target.clone());
     let id = decide(&s, "rule", &act, &people, 0);
     s.clan.apply(&id, &act);
     assert_eq!(s.clan.member(&target).unwrap().roles, ROLE_OPERATOR);
@@ -263,9 +266,9 @@ fn a_decision_grants_the_operator_role_once() {
 fn only_what_was_voted_on_can_be_applied() {
     let s = setup(3);
     let people = all(&s);
-    let voted = Action::GrantOperator(people[1].clone());
+    let voted = Action::GrantRole(ROLE_OPERATOR, people[1].clone());
     let id = decide(&s, "rule", &voted, &people, 0);
-    let other = Action::GrantOperator(people[2].clone());
+    let other = Action::GrantRole(ROLE_OPERATOR, people[2].clone());
     assert!(s.clan.try_apply(&id, &other).is_err());
     assert_eq!(s.clan.holders(&ROLE_OPERATOR), 0);
 }
@@ -274,7 +277,7 @@ fn only_what_was_voted_on_can_be_applied() {
 fn a_vote_against_does_nothing() {
     let s = setup(3);
     let people = all(&s);
-    let act = Action::GrantOperator(people[1].clone());
+    let act = Action::GrantRole(ROLE_OPERATOR, people[1].clone());
     let id = decide(&s, "rule", &act, &people, 1);
     assert!(s.clan.try_apply(&id, &act).is_err());
     assert_eq!(s.clan.holders(&ROLE_OPERATOR), 0);
@@ -300,12 +303,12 @@ fn only_operators_carry_extra_weight() {
     // partner and agent are declared by the member, so they weigh nothing
     s.clan.declare(&people[0], &ROLE_PARTNER);
     s.clan.declare(&people[0], &ROLE_AGENT);
-    let act = Action::SetBonus(2);
+    let act = Action::SetRoleWeight(ROLE_OPERATOR, 3);
     let id = decide(&s, "heavy", &act, &people, 0);
     s.clan.apply(&id, &act);
     assert_eq!(s.clan.weight(&people[0]), 1);
     assert_eq!(s.clan.total_weight(), 3);
-    let grant = Action::GrantOperator(people[1].clone());
+    let grant = Action::GrantRole(ROLE_OPERATOR, people[1].clone());
     let id = decide(&s, "rule", &grant, &people, 0);
     s.clan.apply(&id, &grant);
     assert_eq!(s.clan.weight(&people[1]), 3);
@@ -320,10 +323,10 @@ fn an_action_must_be_voted_on_under_its_own_kind() {
     let people = all(&s);
     // a weight change and a removal passed as ordinary decisions
     for act in [
-        Action::SetBonus(5),
+        Action::SetRoleWeight(ROLE_OPERATOR, 6),
         Action::Remove(people[2].clone()),
         Action::Charter(bytes(&s.env, 9)),
-        Action::RevokeOperator(people[1].clone()),
+        Action::RevokeRole(ROLE_OPERATOR, people[1].clone()),
     ] {
         let id = decide(&s, "rule", &act, &people[..2], 0);
         assert!(s.clan.try_apply(&id, &act).is_err());
@@ -337,7 +340,7 @@ fn an_action_must_be_voted_on_under_its_own_kind() {
 fn raising_a_weight_stops_ballots_on_older_proposals() {
     let s = setup(3);
     let people = all(&s);
-    let act = Action::SetBonus(4);
+    let act = Action::SetRoleWeight(ROLE_OPERATOR, 5);
     let id = decide(&s, "heavy", &act, &people, 0);
     let before = s.clan.epoch();
     // a proposal opened before the raise
@@ -474,7 +477,7 @@ fn events_fixture() {
     s.clan.withdraw(&f, &other);
     take("withdraw");
     let people = all(&s);
-    let act = Action::GrantOperator(people[1].clone());
+    let act = Action::GrantRole(ROLE_OPERATOR, people[1].clone());
     let id = decide(&s, "rule", &act, &people, 0);
     s.clan.apply(&id, &act);
     take("apply");
@@ -506,11 +509,11 @@ fn six_members_and_the_operator_bonus() {
     assert_eq!(s.clan.total_weight(), 6);
     // the first operator, and a bonus of 1: weight 2, total 7
     let op = people[3].clone();
-    let grant = Action::GrantOperator(op.clone());
+    let grant = Action::GrantRole(ROLE_OPERATOR, op.clone());
     let id = decide(&s, "rule", &grant, &people, 0);
     s.clan.apply(&id, &grant);
     assert_eq!(s.clan.weight(&op), 1);
-    let bonus = Action::SetBonus(1);
+    let bonus = Action::SetRoleWeight(ROLE_OPERATOR, 2);
     let id = decide(&s, "heavy", &bonus, &people, 0);
     s.clan.apply(&id, &bonus);
     assert_eq!(s.clan.weight(&op), 2);
@@ -518,11 +521,107 @@ fn six_members_and_the_operator_bonus() {
     // a second and third operator: nothing refuses it, and the three
     // operators then hold 6 of 9, two thirds of the whole weight
     for who in [&people[4], &people[5]] {
-        let grant = Action::GrantOperator(who.clone());
+        let grant = Action::GrantRole(ROLE_OPERATOR, who.clone());
         let id = decide(&s, "rule", &grant, &people, 0);
         s.clan.apply(&id, &grant);
     }
     assert_eq!(s.clan.total_weight(), 9);
     let held: u32 = people[3..].iter().map(|p| s.clan.weight(p)).sum();
     assert_eq!(held, 6);
+}
+
+/// The first clan's weights by role: partner 8, operator 5, agent 3.
+#[test]
+fn roles_weigh_what_the_clan_set() {
+    let s = setup(3);
+    let f = s.founders.get_unchecked(0);
+    let mut people: std::vec::Vec<Address> = s.founders.iter().collect();
+    for _ in 0..3 {
+        people.push(admit(&s, &f));
+    }
+    s.env.ledger().set_timestamp(10);
+    let set = |role: u32, weight: u32| {
+        let act = Action::SetRoleWeight(role, weight);
+        let id = decide(&s, "heavy", &act, &people, 0);
+        s.clan.apply(&id, &act);
+    };
+    let grant = |role: u32, who: &Address, kind: &str| {
+        let act = Action::GrantRole(role, who.clone());
+        let id = decide(&s, kind, &act, &people, 0);
+        s.clan.apply(&id, &act);
+    };
+    assert_eq!(s.clan.total_weight(), 6);
+    // a weight with nobody holding the role changes nothing
+    set(ROLE_PARTNER, 8);
+    set(ROLE_AGENT, 3);
+    set(ROLE_OPERATOR, 5);
+    assert_eq!(s.clan.total_weight(), 6);
+    assert_eq!(s.clan.role_weight(&ROLE_PARTNER), 8);
+    // a role a member declares weighs nothing
+    s.clan.declare(&people[4], &ROLE_PARTNER);
+    assert_eq!(s.clan.weight(&people[4]), 1);
+    // given by decision it weighs what was set: 8 + 8 + 8 + 3 + 3 + 5
+    for p in &people[..3] {
+        grant(ROLE_PARTNER, p, "heavy");
+    }
+    grant(ROLE_AGENT, &people[3], "heavy");
+    grant(ROLE_AGENT, &people[4], "heavy");
+    grant(ROLE_OPERATOR, &people[5], "rule");
+    let w: std::vec::Vec<u32> =
+        people.iter().map(|p| s.clan.weight(p)).collect();
+    assert_eq!(w, std::vec![8, 8, 8, 3, 3, 5]);
+    assert_eq!(s.clan.total_weight(), 35);
+    // one role at a time
+    let again = Action::GrantRole(ROLE_OPERATOR, people[0].clone());
+    let id = decide(&s, "rule", &again, &people, 0);
+    assert_eq!(s.clan.try_apply(&id, &again), Err(Ok(Error::HasStanding)));
+    // taking it away brings the member back to 1; a member leaving takes
+    // their weight out of the total
+    let revoke = Action::RevokeRole(ROLE_AGENT, people[4].clone());
+    let id = decide(&s, "heavy", &revoke, &people, 0);
+    s.clan.apply(&id, &revoke);
+    assert_eq!(s.clan.weight(&people[4]), 1);
+    assert_eq!(s.clan.total_weight(), 33);
+    s.clan.leave(&people[0]);
+    assert_eq!(s.clan.total_weight(), 25);
+    // giving up one's own role does the same
+    s.clan.drop_role(&people[5], &ROLE_OPERATOR);
+    assert_eq!(s.clan.weight(&people[5]), 1);
+    assert_eq!(s.clan.total_weight(), 21);
+}
+
+#[test]
+fn role_weights_are_bounded_and_need_the_right_kind() {
+    let s = setup(3);
+    let people = all(&s);
+    for bad in [0u32, 101] {
+        let act = Action::SetRoleWeight(ROLE_PARTNER, bad);
+        let id = decide(&s, "heavy", &act, &people, 0);
+        assert_eq!(s.clan.try_apply(&id, &act), Err(Ok(Error::BadRole)));
+    }
+    let act = Action::SetRoleWeight(8, 5);
+    let id = decide(&s, "heavy", &act, &people, 0);
+    assert_eq!(s.clan.try_apply(&id, &act), Err(Ok(Error::BadRole)));
+    // a weight and a partner grant are heavy; as ordinary decisions refused
+    let act = Action::SetRoleWeight(ROLE_PARTNER, 8);
+    let id = decide(&s, "rule", &act, &people, 0);
+    assert!(s.clan.try_apply(&id, &act).is_err());
+    let act = Action::GrantRole(ROLE_PARTNER, people[1].clone());
+    let id = decide(&s, "rule", &act, &people, 0);
+    assert!(s.clan.try_apply(&id, &act).is_err());
+}
+
+#[test]
+fn raising_a_role_weight_raises_the_counter_and_lowering_does_not() {
+    let s = setup(3);
+    let people = all(&s);
+    let before = s.clan.epoch();
+    let up = Action::SetRoleWeight(ROLE_PARTNER, 8);
+    let id = decide(&s, "heavy", &up, &people, 0);
+    s.clan.apply(&id, &up);
+    assert_eq!(s.clan.epoch(), before + 1);
+    let down = Action::SetRoleWeight(ROLE_PARTNER, 5);
+    let id = decide(&s, "heavy", &down, &people, 0);
+    s.clan.apply(&id, &down);
+    assert_eq!(s.clan.epoch(), before + 1);
 }

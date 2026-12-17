@@ -16,6 +16,9 @@ pub struct Member {
     pub sponsor: Address,
     pub since: u64,
     pub roles: u32,
+    /// The one role a decision of the clan gave this member, or 0. Only
+    /// this carries weight; a role a member declares never does.
+    pub standing: u32,
     /// The charter version the member signed.
     pub charter: u32,
 }
@@ -52,15 +55,17 @@ pub struct Invite {
 pub enum Action {
     /// A yes/no proposal's "no": does nothing.
     Nothing,
-    /// Give the operator role to a member.
-    GrantOperator(Address),
-    /// Take it away.
-    RevokeOperator(Address),
+    /// Give a member a role that carries weight. One at a time: a member
+    /// who holds one has it taken away first. Operator is ordinary
+    /// ("rule"); partner and agent are "heavy".
+    GrantRole(u32, Address),
+    /// Take the role away (the weight with it).
+    RevokeRole(u32, Address),
     /// Remove a member.
     Remove(Address),
-    /// Extra weight the operator role adds to a vote. Only the operator
-    /// role can carry weight: members cannot declare it for themselves.
-    SetBonus(u32),
+    /// What a member who holds the role weighs, from 1 to 100. Until set,
+    /// every role weighs 1. A member with no role always weighs 1.
+    SetRoleWeight(u32, u32),
     /// The rule (threshold, quorum, minimum) of a kind of decision.
     SetRule(Symbol, Rule),
     /// A new charter: its fingerprint. The version goes up by one.
@@ -76,7 +81,10 @@ pub enum Key {
     Members,
     /// Number of members holding a role bit.
     Holders(u32),
-    Bonus,
+    /// What a role weighs (1 until set).
+    RoleWeight(u32),
+    /// Number of members whose standing is the role.
+    Standing(u32),
     Charter,
     CharterVersion,
     /// Goes up whenever a weight is raised.

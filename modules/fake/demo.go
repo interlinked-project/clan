@@ -77,7 +77,8 @@ func Demo() (*Chain, []Secret) {
 	c.Advance(c.reveal)
 	_ = c.finish(p2)
 	_ = c.finish(p3)
-	_ = c.applyAction(p2, api.Action{Type: "grant_operator", Who: who[1]})
+	_ = c.applyAction(p2, api.Action{
+		Type: "grant_role", Role: "operator", Who: who[1]})
 
 	// 1: opened now, revealing after the window
 	p1 := open(2, "heavy", "A new charter, version 2", 1)

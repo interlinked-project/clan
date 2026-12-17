@@ -21,13 +21,16 @@ import (
 	"github.com/interlinked-project/votes/modules/client/votes"
 )
 
-const maxBonus = 100
+// maxWeight is the most a role may weigh.
+const maxWeight = 100
 
 type member struct {
 	sponsor string
 	since   int64
 	roles   int
-	charter int
+	// standing is the role bit a decision gave the member, 0 for none.
+	standing int
+	charter  int
 }
 
 type invite struct {
@@ -58,7 +61,7 @@ type Chain struct {
 	ClanID  string
 	VotesID string
 	charter clan.Charter
-	bonus   int
+	weights map[int]int // role bit -> weight, 1 until set
 	order   []string
 	members map[string]*member
 	invites map[string]invite
@@ -81,7 +84,8 @@ func New(clanID, votesID string, founders []string) (*Chain, error) {
 	c := &Chain{
 		now: 1_000, ClanID: clanID, VotesID: votesID,
 		members: map[string]*member{}, invites: map[string]invite{},
-		open: map[string]int{}, texts: map[string][]byte{},
+		open: map[string]int{}, weights: map[int]int{},
+		texts: map[string][]byte{},
 		small: 5, window: 3 * 24 * 3600, reveal: 24 * 3600,
 		rules: map[string]votes.Rule{
 			"rule":  {Threshold: "majority", QuorumPct: 50, MinMembers: 2},
@@ -129,28 +133,41 @@ func (c *Chain) emit(kind string, data map[string]any) {
 }
 
 func (c *Chain) join(who, sponsor string) {
-	c.members[who] = &member{sponsor, c.now, 0, c.charter.Version}
+	c.members[who] = &member{
+		sponsor: sponsor, since: c.now, charter: c.charter.Version}
 	c.order = append(c.order, who)
 	c.emit("joined", map[string]any{"member": who, "sponsor": sponsor})
 }
 
-func (c *Chain) operatorWeight() int { return 1 + c.bonus }
+func (c *Chain) roleWeight(bit int) int {
+	if w, ok := c.weights[bit]; ok {
+		return w
+	}
+	return 1
+}
 
+// weightOf is what the role the clan gave the member weighs; 1 with none.
+// A role a member declares never adds weight.
 func (c *Chain) weightOf(m *member) int {
-	if m.roles&clan.OperatorBit != 0 {
-		return c.operatorWeight()
+	if m.standing != 0 {
+		return c.roleWeight(m.standing)
 	}
 	return 1
 }
 
 func (c *Chain) total() int {
-	t := len(c.members)
+	t := 0
 	for _, m := range c.members {
-		if m.roles&clan.OperatorBit != 0 {
-			t += c.bonus
-		}
+		t += c.weightOf(m)
 	}
 	return t
+}
+
+func standingName(bit int) string {
+	if bit == 0 {
+		return ""
+	}
+	return clan.RoleNames(bit)[0]
 }
 
 // Info implements clan.Ledger.
@@ -175,8 +192,8 @@ func (c *Chain) Member(
 	}
 	return clan.Member{
 		Account: who, Sponsor: m.sponsor, Since: m.since,
-		Roles: clan.RoleNames(m.roles), Weight: c.weightOf(m),
-		Charter: m.charter,
+		Roles: clan.RoleNames(m.roles), Standing: standingName(m.standing),
+		Weight: c.weightOf(m), Charter: m.charter,
 	}, true, nil
 }
 

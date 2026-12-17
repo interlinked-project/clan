@@ -239,7 +239,8 @@ func TestAVoteFromOpeningToApplying(t *testing.T) {
 	if p.Status != votes.Passed || p.Scores[0] != 300 {
 		t.Fatalf("counted: %+v", p)
 	}
-	act := &api.Action{Type: "grant_operator", Who: r.who[1]}
+	act := &api.Action{
+		Type: "grant_role", Role: "operator", Who: r.who[1]}
 	// as another kind it is refused by the contract's rule
 	bad := &api.Action{Type: "remove", Who: r.who[2]}
 	if c := r.do(api.Request{Account: r.who[0], Do: "apply", ID: 0,

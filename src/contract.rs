@@ -73,7 +73,8 @@ pub struct Applied {
 const MAX_INVITES: u32 = 2;
 const MIN_FOUNDERS: u32 = 3;
 /// Keeps the total weight far from overflowing.
-const MAX_BONUS: u32 = 100;
+/// The most a role may weigh.
+const MAX_WEIGHT: u32 = 100;
 
 #[contract]
 pub struct Clan;
@@ -140,6 +141,30 @@ fn leave_now(env: &Env, who: &Address, m: &Member, removed: bool) {
     env.storage().persistent().remove(&Key::Member(who.clone()));
     keep(env, &Key::Members, &(number(env, &Key::Members) - 1));
     count_roles(env, m.roles, false);
+    if m.standing != 0 {
+        let key = Key::Standing(m.standing);
+        keep(env, &key, &(number(env, &key) - 1));
+    }
+}
+
+fn role_weight(env: &Env, role: u32) -> u32 {
+    env.storage()
+        .persistent()
+        .get(&Key::RoleWeight(role))
+        .unwrap_or(1)
+}
+
+fn set_standing(env: &Env, who: &Address, mut m: Member, role: u32) {
+    if m.standing != 0 {
+        let key = Key::Standing(m.standing);
+        keep(env, &key, &(number(env, &key) - 1));
+    }
+    m.standing = role;
+    if role != 0 {
+        let key = Key::Standing(role);
+        keep(env, &key, &(number(env, &key) + 1));
+    }
+    keep(env, &Key::Member(who.clone()), &m);
 }
 
 fn change_roles(env: &Env, who: &Address, mut m: Member, roles: u32) {
@@ -154,11 +179,11 @@ fn change_roles(env: &Env, who: &Address, mut m: Member, roles: u32) {
     .publish(env);
 }
 
-/// One, plus the operator bonus for an operator. Roles a member declares
-/// for themself never add weight.
+/// What the role the clan gave the member weighs; 1 with no such role.
+/// Roles a member declares for themself never add weight.
 fn weight_of(env: &Env, m: &Member) -> u32 {
-    if m.roles & ROLE_OPERATOR != 0 {
-        1 + number(env, &Key::Bonus)
+    if m.standing != 0 {
+        role_weight(env, m.standing)
     } else {
         1
     }
@@ -173,7 +198,9 @@ fn raise_epoch(env: &Env) {
 /// weighs or what binds everyone is heavy.
 fn kind_of(env: &Env, action: &Action) -> Symbol {
     match action {
-        Action::GrantOperator(_) => Symbol::new(env, "rule"),
+        Action::GrantRole(role, _) if *role == ROLE_OPERATOR => {
+            Symbol::new(env, "rule")
+        }
         _ => Symbol::new(env, "heavy"),
     }
 }
@@ -206,6 +233,7 @@ impl Clan {
                 sponsor: f.clone(),
                 since: now,
                 roles: 0,
+                standing: 0,
                 charter: 1,
             };
             join(&env, &f, &m);
@@ -317,6 +345,7 @@ impl Clan {
             sponsor: i.sponsor,
             since: env.ledger().timestamp(),
             roles: 0,
+            standing: 0,
             charter,
         };
         join(&env, &invitee, &m);
@@ -352,7 +381,13 @@ impl Clan {
         }
         let m = need(&env, &who)?;
         let roles = m.roles & !role;
-        change_roles(&env, &who, m, roles);
+        let lose = m.standing == role;
+        change_roles(&env, &who, m.clone(), roles);
+        if lose {
+            // read again: change_roles saved the new roles
+            let m = need(&env, &who)?;
+            set_standing(&env, &who, m, 0);
+        }
         Ok(())
     }
 
@@ -376,32 +411,50 @@ impl Clan {
         Applied { id }.publish(&env);
         match action {
             Action::Nothing => {}
-            Action::GrantOperator(who) => {
+            Action::GrantRole(role, who) => {
+                if !ROLES.contains(&role) {
+                    return Err(Error::BadRole);
+                }
                 let m = need(&env, &who)?;
-                if m.roles & ROLE_OPERATOR == 0 && number(&env, &Key::Bonus) > 0
-                {
+                if m.standing != 0 {
+                    return Err(Error::HasStanding);
+                }
+                if role_weight(&env, role) > 1 {
                     raise_epoch(&env);
                 }
-                let roles = m.roles | ROLE_OPERATOR;
+                let roles = m.roles | role;
                 change_roles(&env, &who, m, roles);
-            }
-            Action::RevokeOperator(who) => {
                 let m = need(&env, &who)?;
-                let roles = m.roles & !ROLE_OPERATOR;
+                set_standing(&env, &who, m, role);
+            }
+            Action::RevokeRole(role, who) => {
+                let m = need(&env, &who)?;
+                if m.standing != role || role == 0 {
+                    return Err(Error::NoStanding);
+                }
+                // an operator role exists only by decision: it goes too
+                let roles = if role == ROLE_OPERATOR {
+                    m.roles & !role
+                } else {
+                    m.roles
+                };
                 change_roles(&env, &who, m, roles);
+                let m = need(&env, &who)?;
+                set_standing(&env, &who, m, 0);
             }
             Action::Remove(who) => {
                 let m = need(&env, &who)?;
                 leave_now(&env, &who, &m, true);
             }
-            Action::SetBonus(extra) => {
-                if extra > MAX_BONUS {
+            Action::SetRoleWeight(role, weight) => {
+                if !ROLES.contains(&role) || !(1..=MAX_WEIGHT).contains(&weight)
+                {
                     return Err(Error::BadRole);
                 }
-                if extra > number(&env, &Key::Bonus) {
+                if weight > role_weight(&env, role) {
                     raise_epoch(&env);
                 }
-                keep(&env, &Key::Bonus, &extra);
+                keep(&env, &Key::RoleWeight(role), &weight);
             }
             Action::SetRule(kind, rule) => client.set_rule(&kind, &rule),
             Action::Charter(fingerprint) => {
@@ -427,15 +480,25 @@ impl Clan {
         number(&env, &Key::Members)
     }
 
-    /// One, plus what the member's roles add.
+    /// What the role the clan gave the member weighs; 1 without one.
     pub fn weight(env: Env, who: Address) -> u32 {
         member(&env, &who).map_or(0, |m| weight_of(&env, &m))
     }
 
+    /// Every member weighs 1, and a member whose role the clan set a
+    /// weight for weighs that instead.
     pub fn total_weight(env: Env) -> u32 {
-        number(&env, &Key::Members)
-            + number(&env, &Key::Holders(ROLE_OPERATOR))
-                * number(&env, &Key::Bonus)
+        let mut total = number(&env, &Key::Members);
+        for role in ROLES {
+            total += number(&env, &Key::Standing(role))
+                * (role_weight(&env, role) - 1);
+        }
+        total
+    }
+
+    /// What a member who holds the role weighs (1 until the clan sets it).
+    pub fn role_weight(env: Env, role: u32) -> u32 {
+        role_weight(&env, role)
     }
 
     /// Goes up whenever a weight is raised. Votes uses it to refuse new

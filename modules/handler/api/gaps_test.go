@@ -171,14 +171,40 @@ func TestRoleAndApplyShapes(t *testing.T) {
 		{api.Request{Account: r.who[0], Do: "drop_role", Role: "agent"},
 			"drop_role", "Stop being an agent."},
 		{api.Request{Account: r.who[0], Do: "apply", ID: 0,
-			Action: &api.Action{Type: "grant_operator", Who: r.who[1]}},
+			Action: &api.Action{
+				Type: "grant_role", Role: "operator", Who: r.who[1]}},
 			"apply", "Carry out"},
+		{api.Request{Account: r.who[0], Do: "apply", ID: 1,
+			Action: &api.Action{Type: "set_role_weight", Role: "partner",
+				Weight: 8}},
+			"apply", "weigh 8"},
+		{api.Request{Account: r.who[0], Do: "apply", ID: 1,
+			Action: &api.Action{Type: "revoke_role", Role: "agent",
+				Who: r.who[1]}},
+			"apply", "take the agent role"},
 	} {
 		var p api.Prepared
 		if r.post("tx/prepare", c.req, &p) != 200 ||
 			p.Call.Function != c.fn ||
 			!strings.Contains(p.Words, c.words) {
 			t.Fatalf("%s: %+v", c.fn, p)
+		}
+	}
+}
+
+func TestWeightActionsAreCheckedBeforeSigning(t *testing.T) {
+	r := newRig(t, 4)
+	for _, a := range []api.Action{
+		{Type: "set_role_weight", Role: "partner", Weight: 0},
+		{Type: "set_role_weight", Role: "partner", Weight: 101},
+		{Type: "set_role_weight", Role: "king", Weight: 5},
+		{Type: "grant_role", Role: "king", Who: r.who[1]},
+		{Type: "set_bonus", Weight: 2},
+	} {
+		a := a
+		req := api.Request{Account: r.who[0], Do: "apply", ID: 0, Action: &a}
+		if c := r.post("tx/prepare", req, nil); c != 422 {
+			t.Fatalf("%+v: %d", a, c)
 		}
 	}
 }
