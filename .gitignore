@@ -6,3 +6,4 @@ test_snapshots/
 *.exe
 .env.*
 !.env.example
+operator-data/

@@ -116,11 +116,12 @@ func ptr[T any](v T) *T { return &v }
 
 func TestTheCopyAddsEventsUpToTheState(t *testing.T) {
 	e, who := story(t)
-	c, err := NewCopy(filepath.Join(t.TempDir(), "copy.json"), e.clan,
+	c, err := NewCopy(filepath.Join(t.TempDir(), "copy.db"), e.clan,
 		e.votes, 100)
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { c.Close() })
 	for _, ev := range e.list {
 		if err := c.Apply(ev); err != nil {
 			t.Fatal(err)
@@ -176,8 +177,9 @@ func TestPollingPagesAndResumes(t *testing.T) {
 		_, _ = w.Write(out)
 	}))
 	defer srv.Close()
-	path := filepath.Join(t.TempDir(), "copy.json")
+	path := filepath.Join(t.TempDir(), "copy.db")
 	c, _ := NewCopy(path, e.clan, e.votes, 100)
+	t.Cleanup(func() { c.Close() })
 	n, err := c.Poll(context.Background(), rpc.New(srv.URL))
 	if err != nil || n != len(e.list) {
 		t.Fatalf("%d %v", n, err)
@@ -190,6 +192,7 @@ func TestPollingPagesAndResumes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { again.Close() })
 	m, _ := again.Members(context.Background())
 	if !slices.Equal(m, []string{who[0], who[1]}) {
 		t.Fatalf("members after reload %v", m)
@@ -205,6 +208,42 @@ func TestPollingPagesAndResumes(t *testing.T) {
 	}
 	if _, err := NewCopy(path, contract(9), e.votes, 100); err == nil {
 		t.Fatal("a copy of other contracts must be refused")
+	}
+}
+
+func TestAPageThatFailsLeavesNothingOfItself(t *testing.T) {
+	e, who := story(t)
+	bad := e.list[0]
+	bad.Value = "AAAA"
+	page := append(append([]rpc.Event{}, e.list[:2]...), bad)
+	srv := httptest.NewServer(http.HandlerFunc(func(
+		w http.ResponseWriter, r *http.Request,
+	) {
+		out, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1,
+			"result": rpc.EventsPage{LatestLedger: 500, Cursor: "c9",
+				Events: page}})
+		_, _ = w.Write(out)
+	}))
+	defer srv.Close()
+	c, err := NewCopy(filepath.Join(t.TempDir(), "copy.db"), e.clan,
+		e.votes, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close() })
+	if _, err := c.Poll(context.Background(),
+		rpc.New(srv.URL)); err == nil {
+		t.Fatal("a page with an unreadable event must fail")
+	}
+	m, _ := c.Members(context.Background())
+	n, _, _ := c.Since(context.Background(), "", 10)
+	if len(m) != 0 || len(n) != 0 {
+		t.Fatalf("part of a failed page was kept: %v %d %v", m, len(n), who)
+	}
+	var cursor string
+	_ = c.db.QueryRow(`select v from meta where k='cursor'`).Scan(&cursor)
+	if cursor != "" {
+		t.Fatalf("the cursor moved to %q", cursor)
 	}
 }
 

@@ -1,5 +1,5 @@
 // Command operator serves the clan API on a network. It reads the two
-// contracts, keeps a copy of their events in a file (so lists and the
+// contracts, keeps a copy of their events in a SQLite file (so lists and the
 // notice feed need no database), keeps the texts members publish in a
 // folder, and relays the calls members sign, paying their fees with its
 // own key. It cannot approve anything for a member.
@@ -76,7 +76,7 @@ func run(addr, url, phrase, clanID, votesID, dir string, from int64,
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	cp, err := chain.NewCopy(filepath.Join(dir, "copy.json"), clanID,
+	cp, err := chain.NewCopy(filepath.Join(dir, "copy.db"), clanID,
 		votesID, from)
 	if err != nil {
 		return err
@@ -85,6 +85,7 @@ func run(addr, url, phrase, clanID, votesID, dir string, from int64,
 		Source: payer.Address()}
 	rl := &chain.Relay{RPC: rc, Passphrase: phrase, Clan: clanID,
 		Votes: votesID, Payer: payer}
+	defer cp.Close()
 	c := &chain.Chain{Reader: rd, Copy: cp}
 	h := api.New(api.Services{ClanID: clanID, VotesID: votesID, Clan: c,
 		Votes: c, Texts: chain.Files{Dir: filepath.Join(dir, "texts")},

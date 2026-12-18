@@ -2,11 +2,11 @@ package chain
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"sort"
+	"path/filepath"
 	"strconv"
 	"sync"
 	"time"
@@ -15,151 +15,194 @@ import (
 	"github.com/interlinked-project/clan/modules/client/rpc"
 	"github.com/interlinked-project/clan/modules/handler/api"
 	"github.com/interlinked-project/clan/votes/modules/client/votes"
+	_ "modernc.org/sqlite" // the driver; it needs no C compiler
 )
 
 // Copy is what the two contracts' events add up to: who the members are,
 // which invitations are open, which ballots were sealed and shown, and the
-// notices. The contracts keep none of these as lists. The copy starts at
-// the ledger where the contracts were made and must never skip one: the
-// public RPC keeps events for about seven days, so an operator that stops
-// for longer cannot rebuild it from the chain and must take a copy from
-// another operator.
+// notices. The contracts keep none of these as lists. It lives in one
+// SQLite file next to the operator, so reads are queries and a page of
+// events and the place reached in them are written together or not at all.
+//
+// The copy starts at the ledger where the contracts were made and must never
+// skip one: the public RPC keeps events for about seven days, so an
+// operator that stops for longer cannot rebuild it from the chain and must
+// take a copy from another operator.
 type Copy struct {
-	mu    sync.Mutex
-	path  string
-	state state
+	mu    sync.Mutex // one writer at a time
+	db    *sql.DB
+	clan  string
+	votes string
+	start int64
 }
 
-type invite struct {
-	Sponsor string `json:"sponsor"`
-	At      int64  `json:"at"`
-}
+const schema = `
+create table if not exists meta (k text primary key, v text not null);
+create table if not exists members (
+	seq integer primary key autoincrement, account text not null unique);
+create table if not exists invites (
+	invitee text primary key, sponsor text not null, at integer not null);
+create table if not exists ballots (
+	seq integer primary key autoincrement,
+	proposal integer not null, account text not null,
+	hash text not null default '', revealed integer not null default 0,
+	amounts text, unique (proposal, account));
+create table if not exists notices (
+	id integer primary key autoincrement, type text not null,
+	at integer not null, data text not null);`
 
-type ballot struct {
-	Account  string  `json:"account"`
-	Hash     string  `json:"hash"`
-	Revealed bool    `json:"revealed"`
-	Amounts  []int32 `json:"amounts"`
-}
-
-// state is what is kept in the file.
-type state struct {
-	Clan    string            `json:"clan"`
-	Votes   string            `json:"votes"`
-	Start   int64             `json:"start_ledger"`
-	Cursor  string            `json:"cursor"`
-	Ledger  int64             `json:"ledger"` // the last one read
-	Members []string          `json:"members"`
-	Invites map[string]invite `json:"invitations"`
-	Ballots map[int][]*ballot `json:"ballots"`
-	Notices []api.Notice      `json:"notices"`
-}
-
-// NewCopy starts a copy at the ledger the contracts were made in. If the
-// file exists it is read and the contracts must match.
+// NewCopy opens the copy in the file, or makes it, to start at the ledger
+// the contracts were made in. If the file exists its contracts must match.
 func NewCopy(path, clanID, votesID string, start int64) (*Copy, error) {
-	c := &Copy{path: path, state: state{
-		Clan: clanID, Votes: votesID, Start: start,
-		Invites: map[string]invite{}, Ballots: map[int][]*ballot{}}}
-	raw, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return c, nil
-	}
+	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(path)+
+		"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)"+
+		"&_pragma=synchronous(FULL)")
 	if err != nil {
 		return nil, err
 	}
-	var s state
-	if err := json.Unmarshal(raw, &s); err != nil {
-		return nil, fmt.Errorf("the copy is damaged: %w", err)
+	db.SetMaxOpenConns(4)
+	c := &Copy{db: db, clan: clanID, votes: votesID, start: start}
+	if err := c.open(); err != nil {
+		db.Close()
+		return nil, err
 	}
-	if s.Clan != clanID || s.Votes != votesID {
-		return nil, errors.New("the copy is of other contracts")
-	}
-	if s.Invites == nil {
-		s.Invites = map[string]invite{}
-	}
-	if s.Ballots == nil {
-		s.Ballots = map[int][]*ballot{}
-	}
-	c.state = s
 	return c, nil
 }
 
-// Save writes the copy to its file. It writes a new file and moves it into
-// place, so a stop in the middle leaves the old copy whole.
-func (c *Copy) Save() error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.save()
-}
-
-func (c *Copy) save() error {
-	raw, err := json.Marshal(c.state)
+func (c *Copy) open() error {
+	if _, err := c.db.Exec(schema); err != nil {
+		return fmt.Errorf("the copy is damaged: %w", err)
+	}
+	have := map[string]string{}
+	rows, err := c.db.Query(`select k, v from meta`)
 	if err != nil {
+		return fmt.Errorf("the copy is damaged: %w", err)
+	}
+	for rows.Next() {
+		var k, v string
+		if err := rows.Scan(&k, &v); err != nil {
+			rows.Close()
+			return err
+		}
+		have[k] = v
+	}
+	if err := rows.Close(); err != nil {
 		return err
 	}
-	tmp := c.path + ".new"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		return err
+	if len(have) == 0 {
+		for k, v := range map[string]string{"clan": c.clan,
+			"votes": c.votes, "start": strconv.FormatInt(c.start, 10),
+			"cursor": "", "ledger": "0"} {
+			if _, err := c.db.Exec(
+				`insert into meta (k, v) values (?, ?)`, k, v); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
-	return os.Rename(tmp, c.path)
+	if have["clan"] != c.clan || have["votes"] != c.votes {
+		return errors.New("the copy is of other contracts")
+	}
+	c.start, _ = strconv.ParseInt(have["start"], 10, 64)
+	return nil
 }
 
-// Poll reads the events there are and saves. It returns how many it took
-// in. A server that no longer has the events the copy needs gives an error
-// that wraps rpc.ErrTooOld; the copy is then left as it was.
+// Close closes the file.
+func (c *Copy) Close() error { return c.db.Close() }
+
+func (c *Copy) meta(tx *sql.Tx, k string) (string, error) {
+	var v string
+	err := tx.QueryRow(`select v from meta where k = ?`, k).Scan(&v)
+	return v, err
+}
+
+func (c *Copy) setMeta(tx *sql.Tx, k, v string) error {
+	_, err := tx.Exec(`update meta set v = ? where k = ?`, v, k)
+	return err
+}
+
+// Poll reads the events there are and takes them in. It returns how many.
+// Each page of events and the cursor after it are written in one step, so
+// a stop in the middle leaves the copy whole at the last page. A server
+// that no longer has the events the copy needs gives an error that wraps
+// rpc.ErrTooOld; the copy is then left as it was.
 func (c *Copy) Poll(ctx context.Context, r *rpc.Client) (int, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	total := 0
 	for {
-		next := c.state.Ledger
-		if c.state.Cursor == "" {
-			next = c.state.Start
-		}
-		page, err := r.Events(ctx, []string{c.state.Clan, c.state.Votes},
-			next, c.state.Cursor, 100)
+		var cursor, ledger string
+		err := c.db.QueryRowContext(ctx,
+			`select (select v from meta where k = 'cursor'),
+			        (select v from meta where k = 'ledger')`).
+			Scan(&cursor, &ledger)
 		if err != nil {
 			return total, err
 		}
-		for _, e := range page.Events {
-			if err := c.apply(e); err != nil {
-				return total, err
+		next, _ := strconv.ParseInt(ledger, 10, 64)
+		if cursor == "" {
+			next = c.start
+		}
+		page, err := r.Events(ctx, []string{c.clan, c.votes}, next,
+			cursor, 100)
+		if err != nil {
+			return total, err
+		}
+		err = c.write(ctx, func(tx *sql.Tx) error {
+			for _, e := range page.Events {
+				if err := c.apply(tx, e); err != nil {
+					return err
+				}
 			}
-			total++
+			if page.Cursor != "" {
+				if err := c.setMeta(tx, "cursor", page.Cursor); err != nil {
+					return err
+				}
+			}
+			if page.LatestLedger > next {
+				return c.setMeta(tx, "ledger",
+					strconv.FormatInt(page.LatestLedger, 10))
+			}
+			return nil
+		})
+		if err != nil {
+			return total, err
 		}
-		if page.Cursor != "" {
-			c.state.Cursor = page.Cursor
-		}
-		if page.LatestLedger > c.state.Ledger {
-			c.state.Ledger = page.LatestLedger
-		}
+		total += len(page.Events)
 		if len(page.Events) < 100 {
-			return total, c.save()
+			return total, nil
 		}
 	}
+}
+
+func (c *Copy) write(ctx context.Context, f func(*sql.Tx) error) error {
+	tx, err := c.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	if err := f(tx); err != nil {
+		tx.Rollback()
+		return err
+	}
+	return tx.Commit()
 }
 
 // Apply takes in one event. Events must come in the order of the ledger.
 func (c *Copy) Apply(e rpc.Event) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.apply(e)
+	return c.write(context.Background(), func(tx *sql.Tx) error {
+		return c.apply(tx, e)
+	})
 }
 
-func (c *Copy) apply(e rpc.Event) error {
+func (c *Copy) apply(tx *sql.Tx, e rpc.Event) error {
 	if !e.Successful {
 		return nil // an event of a call that was undone
 	}
 	at := closed(e.LedgerClosed)
-	s := &c.state
-	note := func(kind string, data map[string]any) {
-		s.Notices = append(s.Notices, api.Notice{
-			Cursor: strconv.Itoa(len(s.Notices) + 1), Type: kind, At: at,
-			Data: data})
-	}
 	switch e.ContractID {
-	case s.Clan:
+	case c.clan:
 		ev, err := clan.DecodeEvent(e.Topic, e.Value)
 		if errors.Is(err, clan.ErrNotOurs) {
 			return nil
@@ -167,8 +210,8 @@ func (c *Copy) apply(e rpc.Event) error {
 		if err != nil {
 			return err
 		}
-		c.clanEvent(ev, at, note)
-	case s.Votes:
+		return clanEvent(tx, ev, at)
+	case c.votes:
 		ev, err := votes.DecodeEvent(e.Topic, e.Value)
 		if errors.Is(err, votes.ErrNotOurs) {
 			return nil
@@ -176,72 +219,101 @@ func (c *Copy) apply(e rpc.Event) error {
 		if err != nil {
 			return err
 		}
-		c.votesEvent(ev, note)
+		return votesEvent(tx, ev, at)
 	}
 	return nil
 }
 
-func (c *Copy) clanEvent(
-	ev clan.Event, at int64, note func(string, map[string]any),
-) {
-	s := &c.state
-	switch ev.Kind {
-	case "joined":
-		if !has(s.Members, ev.Member) {
-			s.Members = append(s.Members, ev.Member)
-		}
-		delete(s.Invites, ev.Member)
-		note("joined", map[string]any{"member": ev.Member,
-			"sponsor": ev.Sponsor})
-	case "left":
-		s.Members = without(s.Members, ev.Member)
-		note("left", map[string]any{"member": ev.Member,
-			"removed": ev.Removed})
-	case "invited":
-		s.Invites[ev.Invitee] = invite{ev.Sponsor, at}
-		note("invited", map[string]any{"invitee": ev.Invitee,
-			"sponsor": ev.Sponsor})
-	case "withdrawn":
-		delete(s.Invites, ev.Invitee)
-		note("withdrawn", map[string]any{"invitee": ev.Invitee})
-	case "roles":
-		note("roles", map[string]any{"member": ev.Member,
-			"roles": clan.RoleNames(ev.Roles)})
-	case "charter":
-		note("charter_changed", map[string]any{
-			"version": ev.Version, "fingerprint": ev.Fingerprint})
-	case "applied":
-		note("applied", map[string]any{"id": ev.ID})
+func note(
+	tx *sql.Tx, kind string, at int64, data map[string]any,
+) error {
+	raw, err := json.Marshal(data)
+	if err != nil {
+		return err
 	}
+	_, err = tx.Exec(`insert into notices (type, at, data) values (?, ?, ?)`,
+		kind, at, string(raw))
+	return err
 }
 
-func (c *Copy) votesEvent(ev votes.Event, note func(string, map[string]any)) {
+func clanEvent(tx *sql.Tx, ev clan.Event, at int64) error {
+	var err error
+	switch ev.Kind {
+	case "joined":
+		if _, err = tx.Exec(`insert or ignore into members (account)
+			values (?)`, ev.Member); err != nil {
+			return err
+		}
+		if _, err = tx.Exec(`delete from invites where invitee = ?`,
+			ev.Member); err != nil {
+			return err
+		}
+		return note(tx, "joined", at, map[string]any{"member": ev.Member,
+			"sponsor": ev.Sponsor})
+	case "left":
+		if _, err = tx.Exec(`delete from members where account = ?`,
+			ev.Member); err != nil {
+			return err
+		}
+		return note(tx, "left", at, map[string]any{"member": ev.Member,
+			"removed": ev.Removed})
+	case "invited":
+		if _, err = tx.Exec(`insert or replace into invites
+			(invitee, sponsor, at) values (?, ?, ?)`, ev.Invitee,
+			ev.Sponsor, at); err != nil {
+			return err
+		}
+		return note(tx, "invited", at, map[string]any{
+			"invitee": ev.Invitee, "sponsor": ev.Sponsor})
+	case "withdrawn":
+		if _, err = tx.Exec(`delete from invites where invitee = ?`,
+			ev.Invitee); err != nil {
+			return err
+		}
+		return note(tx, "withdrawn", at, map[string]any{
+			"invitee": ev.Invitee})
+	case "roles":
+		return note(tx, "roles", at, map[string]any{"member": ev.Member,
+			"roles": clan.RoleNames(ev.Roles)})
+	case "charter":
+		return note(tx, "charter_changed", at, map[string]any{
+			"version": ev.Version, "fingerprint": ev.Fingerprint})
+	case "applied":
+		return note(tx, "applied", at, map[string]any{"id": ev.ID})
+	}
+	return nil
+}
+
+func votesEvent(tx *sql.Tx, ev votes.Event, at int64) error {
 	switch ev.Kind {
 	case "proposed":
-		note("vote_opened", map[string]any{
+		return note(tx, "vote_opened", at, map[string]any{
 			"id": ev.ID, "kind": ev.ProposalOf, "opens": ev.Opens,
 			"ends": ev.Ends, "reveal_ends": ev.RevealEnds})
 	case "committed":
-		b := c.ballotOf(ev.ID, ev.Member)
-		b.Hash, b.Revealed, b.Amounts = ev.Hash, false, nil
+		_, err := tx.Exec(`insert into ballots
+			(proposal, account, hash, revealed, amounts)
+			values (?, ?, ?, 0, null)
+			on conflict (proposal, account) do update set
+			hash = excluded.hash, revealed = 0, amounts = null`,
+			ev.ID, ev.Member, ev.Hash)
+		return err
 	case "revealed":
-		b := c.ballotOf(ev.ID, ev.Member)
-		b.Revealed, b.Amounts = true, ev.Amounts
+		raw, err := json.Marshal(ev.Amounts)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(`insert into ballots
+			(proposal, account, revealed, amounts) values (?, ?, 1, ?)
+			on conflict (proposal, account) do update set
+			revealed = 1, amounts = excluded.amounts`,
+			ev.ID, ev.Member, string(raw))
+		return err
 	case "counted":
-		note("vote_counted", map[string]any{"id": ev.ID,
+		return note(tx, "vote_counted", at, map[string]any{"id": ev.ID,
 			"passed": ev.Passed})
 	}
-}
-
-func (c *Copy) ballotOf(id int, who string) *ballot {
-	for _, b := range c.state.Ballots[id] {
-		if b.Account == who {
-			return b
-		}
-	}
-	b := &ballot{Account: who}
-	c.state.Ballots[id] = append(c.state.Ballots[id], b)
-	return b
+	return nil
 }
 
 func closed(t string) int64 {
@@ -252,76 +324,112 @@ func closed(t string) int64 {
 	return p.Unix()
 }
 
-func has(l []string, s string) bool {
-	for _, x := range l {
-		if x == s {
-			return true
-		}
-	}
-	return false
-}
-
-func without(l []string, s string) []string {
-	out := make([]string, 0, len(l))
-	for _, x := range l {
-		if x != s {
-			out = append(out, x)
-		}
-	}
-	return out
-}
-
 // Members implements clan.Ledger's list: the members, in the order they
 // joined.
-func (c *Copy) Members(context.Context) ([]string, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return append([]string{}, c.state.Members...), nil
+func (c *Copy) Members(ctx context.Context) ([]string, error) {
+	rows, err := c.db.QueryContext(ctx,
+		`select account from members order by seq`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []string{}
+	for rows.Next() {
+		var a string
+		if err := rows.Scan(&a); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
 }
 
 // Invitations lists the invitations that are open.
-func (c *Copy) Invitations(context.Context) ([]clan.Invitation, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	out := []clan.Invitation{}
-	for who, i := range c.state.Invites {
-		out = append(out, clan.Invitation{
-			Invitee: who, Sponsor: i.Sponsor, At: i.At})
+func (c *Copy) Invitations(ctx context.Context) ([]clan.Invitation, error) {
+	rows, err := c.db.QueryContext(ctx,
+		`select invitee, sponsor, at from invites order by invitee`)
+	if err != nil {
+		return nil, err
 	}
-	sort.Slice(out, func(a, b int) bool {
-		return out[a].Invitee < out[b].Invitee
-	})
-	return out, nil
+	defer rows.Close()
+	out := []clan.Invitation{}
+	for rows.Next() {
+		var i clan.Invitation
+		if err := rows.Scan(&i.Invitee, &i.Sponsor, &i.At); err != nil {
+			return nil, err
+		}
+		out = append(out, i)
+	}
+	return out, rows.Err()
 }
 
 // Ballots lists who sealed a ballot on a proposal, and what those who
 // showed theirs gave.
 func (c *Copy) Ballots(
-	_ context.Context, id int,
+	ctx context.Context, id int,
 ) ([]votes.BallotInfo, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	out := []votes.BallotInfo{}
-	for _, b := range c.state.Ballots[id] {
-		out = append(out, votes.BallotInfo{Account: b.Account,
-			Hash: b.Hash, Revealed: b.Revealed, Amounts: b.Amounts})
+	rows, err := c.db.QueryContext(ctx, `select account, hash, revealed,
+		amounts from ballots where proposal = ? order by seq`, id)
+	if err != nil {
+		return nil, err
 	}
-	return out, nil
+	defer rows.Close()
+	out := []votes.BallotInfo{}
+	for rows.Next() {
+		var b votes.BallotInfo
+		var raw sql.NullString
+		if err := rows.Scan(&b.Account, &b.Hash, &b.Revealed,
+			&raw); err != nil {
+			return nil, err
+		}
+		if raw.Valid {
+			if err := json.Unmarshal([]byte(raw.String),
+				&b.Amounts); err != nil {
+				return nil, err
+			}
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
 }
 
-// Since implements api.Notices.
+// Since implements api.Notices: the notices after the cursor, which is the
+// number of the last one the caller has.
 func (c *Copy) Since(
-	_ context.Context, cursor string, limit int,
+	ctx context.Context, cursor string, limit int,
 ) ([]api.Notice, string, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	n := c.state.Notices
-	from, _ := strconv.Atoi(cursor)
-	if from < 0 || from > len(n) {
+	var last int64
+	if err := c.db.QueryRowContext(ctx,
+		`select coalesce(max(id), 0) from notices`).Scan(&last); err != nil {
+		return nil, "", err
+	}
+	from, _ := strconv.ParseInt(cursor, 10, 64)
+	if from < 0 || from > last {
 		from = 0
 	}
-	to := min(len(n), from+limit)
-	return append([]api.Notice{}, n[from:to]...), strconv.Itoa(to), nil
+	rows, err := c.db.QueryContext(ctx, `select id, type, at, data
+		from notices where id > ? order by id limit ?`, from, limit)
+	if err != nil {
+		return nil, "", err
+	}
+	defer rows.Close()
+	out := []api.Notice{}
+	next := from
+	for rows.Next() {
+		var n api.Notice
+		var id int64
+		var raw string
+		if err := rows.Scan(&id, &n.Type, &n.At, &raw); err != nil {
+			return nil, "", err
+		}
+		if err := json.Unmarshal([]byte(raw), &n.Data); err != nil {
+			return nil, "", err
+		}
+		n.Cursor = strconv.FormatInt(id, 10)
+		next = id
+		out = append(out, n)
+	}
+	return out, strconv.FormatInt(next, 10), rows.Err()
 }
 
 // Chain is the reader and the copy together: the ledgers the API wants.
