@@ -365,3 +365,38 @@ func Load(path string) (*Pending, error) {
 	}
 	return &p, nil
 }
+
+// Check asks the network whether the call, with the approvals that are in,
+// would be accepted, and sends nothing. It is how the operator sees that a
+// member holds their account: the network itself runs the account's check.
+func (p *Pending) Check(ctx context.Context, c *rpc.Client) error {
+	left, err := p.Needs()
+	if err != nil {
+		return err
+	}
+	if len(left) > 0 {
+		return fmt.Errorf("%d approvals are missing", len(left))
+	}
+	es, err := p.entries()
+	if err != nil {
+		return err
+	}
+	var hf xdr.HostFunction
+	if err := xdr.SafeUnmarshalBase64(p.HostFunction, &hf); err != nil {
+		return err
+	}
+	var data xdr.SorobanTransactionData
+	if err := xdr.SafeUnmarshalBase64(p.Data, &data); err != nil {
+		return err
+	}
+	draft, err := tx(p.Source, p.Sequence, hf, es, &data, p.Fee)
+	if err != nil {
+		return err
+	}
+	b, err := draft.Base64()
+	if err != nil {
+		return err
+	}
+	_, err = c.Simulate(ctx, b)
+	return err
+}

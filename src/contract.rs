@@ -360,6 +360,22 @@ impl Clan {
         Ok(())
     }
 
+    /// A member proves, to someone off the ledger, that they hold their
+    /// account: they sign a call to this with the fingerprint of a file they
+    /// publish, and the operator that asked only simulates it, never sends
+    /// it. It changes nothing, so signing it, or sending it by someone else,
+    /// does no harm. The fingerprint is part of what is signed.
+    pub fn prove(
+        env: Env,
+        who: Address,
+        what: BytesN<32>,
+    ) -> Result<(), Error> {
+        who.require_auth();
+        let _ = what;
+        need(&env, &who)?;
+        Ok(())
+    }
+
     /// A member says what they do: partner or agent. The operator role is
     /// given only by a decision.
     pub fn declare(env: Env, who: Address, role: u32) -> Result<(), Error> {

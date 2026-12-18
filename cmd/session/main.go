@@ -40,6 +40,11 @@ const help = `usage: session [-rpc URL] COMMAND ...
   needs FILE                        the approvals still missing
   sign FILE NAME                    give the approvals NAME owes
   attach FILE ACCOUNT SIGNATURE     put in an approval made elsewhere
+  attach-passkey FILE ACCOUNT ANSWER
+                                    put in a passkey's answer; ANSWER is
+                                    the JSON file the page gave (it must
+                                    be an answer to the challenge that
+                                    "needs" shows for ACCOUNT)
   send FILE NAME                    NAME pays and sends it, once complete
 
 NAME is business, applications or infrastructure. SALT is 64 hex digits.`
@@ -127,7 +132,7 @@ func run(ctx context.Context, c *rpc.Client, a []string) error {
 			return err
 		}
 		return create(ctx, c, a)
-	case "needs", "sign", "attach", "send":
+	case "needs", "sign", "attach", "attach-passkey", "send":
 		if err := need(2); err != nil {
 			return err
 		}
@@ -337,6 +342,26 @@ func pending(ctx context.Context, c *rpc.Client, a []string) error {
 		k, err := p.Attach(a[2], a[3])
 		if err != nil {
 			return err
+		}
+		fmt.Println("put in", k, "part(s)")
+	case "attach-passkey":
+		if len(a) < 4 {
+			return errors.New("attach-passkey FILE ACCOUNT ANSWER")
+		}
+		raw, err := os.ReadFile(a[3])
+		if err != nil {
+			return err
+		}
+		answer, err := submit.ParsePasskey(string(raw))
+		if err != nil {
+			return err
+		}
+		k, err := p.AttachPasskey(a[2], answer)
+		if err != nil {
+			return err
+		}
+		if k == 0 {
+			return errors.New("that account has no approval to give here")
 		}
 		fmt.Println("put in", k, "part(s)")
 	case "send":

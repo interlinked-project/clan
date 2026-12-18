@@ -100,6 +100,14 @@ func (s *Services) plain(r Request) (Call, string, error) {
 		return clan("accept", r.Version), fmt.Sprintf(
 			"Join the clan. You sign that you accept charter version %d.",
 			r.Version), nil
+	case "publish":
+		if err := need(isHex32(r.Fingerprint), "fingerprint"); err != nil {
+			return Call{}, "", err
+		}
+		return clan("prove", r.Fingerprint), fmt.Sprintf(
+			"Publish a file with the fingerprint %s. Nothing is recorded "+
+				"on the ledger: you only show that you are a member.",
+			r.Fingerprint), nil
 	case "leave":
 		return clan("leave"), "Leave the clan now. Nobody can stop you, and " +
 			"your votes in open proposals no longer count.", nil

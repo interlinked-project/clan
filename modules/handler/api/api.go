@@ -58,6 +58,13 @@ type Relayer interface {
 	Relay(ctx context.Context, s Signed) (string, error)
 }
 
+// Gate decides who may put a file in. It is given what the member signed
+// for exactly that file: Call is the clan's `prove` for the file's
+// fingerprint. It may be left out, and then anyone may (the demo).
+type Gate interface {
+	Allow(ctx context.Context, s Signed) error
+}
+
 // Prepared is what the operator hands back for a request.
 type Prepared struct {
 	ID    string `json:"id"`
@@ -87,6 +94,7 @@ type Services struct {
 	Notices Notices
 	Builder Builder // optional
 	Relay   Relayer
+	Gate    Gate // optional
 }
 
 // New serves, under /api/v1:
@@ -176,7 +184,7 @@ func (s *Services) check(ctx context.Context, r Request) error {
 	switch r.Do {
 	case "reveal":
 		return s.checkReveal(ctx, r)
-	case "commit":
+	case "commit", "publish":
 		_, ok, err := s.Clan.Member(ctx, r.Account)
 		if err != nil {
 			return err

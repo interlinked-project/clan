@@ -22,6 +22,7 @@ func Args(fn string, in []any) ([]xdr.ScVal, error) {
 	// x clan action
 	shape := map[string]string{
 		"invite": "aa", "withdraw": "aa", "accept": "an", "leave": "a",
+		"prove":   "ah",
 		"declare": "ar", "drop_role": "ar", "apply": "anx",
 		"bind_votes": "a",
 		"propose":    "akhlott", "commit": "anh", "reveal": "anih",

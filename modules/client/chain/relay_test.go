@@ -34,6 +34,7 @@ type net struct {
 	payer  xdr.AccountId
 	who    []xdr.ScAddress
 	source bool // ask for the kind of approval the payer would give
+	reject bool // the network would refuse the call
 	sent   string
 }
 
@@ -76,6 +77,10 @@ func (n *net) serve(w http.ResponseWriter, r *http.Request) {
 				Account: &xdr.AccountEntry{
 					AccountId: n.payer, SeqNum: 5}})}}}
 	case "simulateTransaction":
+		if n.reject {
+			res = map[string]any{"error": "HostError: Error(Contract, #1)"}
+			break
+		}
 		auth := []string{}
 		for _, a := range n.who {
 			auth = append(auth, mbs(n.t, n.entry(a)))
@@ -269,5 +274,48 @@ func TestPasskeyAnswerIsRelayed(t *testing.T) {
 	if _, err := r.Relay(ctx, api.Signed{Account: acct, Call: call,
 		XDR: b.XDR, Signature: bad}); err == nil || n.sent != "" {
 		t.Errorf("sent=%v err=%v", n.sent != "", err)
+	}
+}
+
+func TestAMemberProvesAFileWithoutAnythingBeingSent(t *testing.T) {
+	kp, _ := keypair.Random()
+	member, _ := submit.NewKeySigner(kp.Seed())
+	r, n, _ := setup(t, member.Address())
+	ctx := context.Background()
+	fp := hex.EncodeToString(make([]byte, 32))
+	call := api.Call{Contract: r.Clan, Function: "prove",
+		Args: []any{member.Address(), fp}}
+	b, err := r.Build(ctx, member.Address(), call)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, _ := hex.DecodeString(b.Challenge)
+	var hash [32]byte
+	copy(hash[:], h)
+	sig, _ := member.Sign(hash)
+	good := api.Signed{Account: member.Address(), Call: call, XDR: b.XDR,
+		Signature: mbs(t, sig)}
+	if err := r.Allow(ctx, good); err != nil || n.sent != "" {
+		t.Fatalf("%v sent=%v", err, n.sent != "")
+	}
+	// the same approval for another file is not an approval of this one
+	other := good
+	other.Call.Args = []any{member.Address(), strings.Repeat("11", 32)}
+	nosig := good
+	nosig.Signature = ""
+	notProve := good
+	notProve.Call = leave(r, member.Address())
+	for name, s := range map[string]api.Signed{
+		"another file": other, "no signature": nosig,
+		"not a proof": notProve,
+	} {
+		if err := r.Allow(ctx, s); err == nil {
+			t.Errorf("%s was allowed", name)
+		}
+	}
+	// the network says no (not a member): not allowed
+	n.reject = true
+	if err := r.Allow(ctx, good); err == nil {
+		t.Error("allowed although the network refused")
 	}
 }

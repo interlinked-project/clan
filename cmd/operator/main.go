@@ -107,7 +107,7 @@ func run(addr, url, phrase, clanID, votesID, dir string, from int64,
 		chain.Share(cp)))
 	h := api.New(api.Services{ClanID: clanID, VotesID: votesID, Clan: c,
 		Votes: c, Texts: chain.Files{Dir: filepath.Join(dir, "texts")},
-		Notices: c, Builder: rl, Relay: rl})
+		Notices: c, Builder: rl, Relay: rl, Gate: rl})
 	mux.Handle("/", h)
 	go func() {
 		for {

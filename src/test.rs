@@ -1,8 +1,8 @@
 use crate::{action_hash, Action, Clan, ClanClient, Error, Rule, Threshold};
 use crate::{ROLE_AGENT, ROLE_OPERATOR, ROLE_PARTNER};
-use soroban_sdk::testutils::{Address as _, Ledger};
+use soroban_sdk::testutils::{Address as _, AuthorizedFunction, Ledger};
 use soroban_sdk::xdr::ToXdr;
-use soroban_sdk::{map, symbol_short, vec, Address, BytesN, Env, Vec};
+use soroban_sdk::{map, symbol_short, vec, Address, BytesN, Env, IntoVal, Vec};
 
 mod votes {
     soroban_sdk::contractimport!(
@@ -141,6 +141,36 @@ fn founders_are_members_and_nobody_else() {
     }
     assert!(!s.clan.is_member(&Address::generate(&s.env)));
     assert_eq!(s.clan.charter(), (1, bytes(&s.env, 7)));
+}
+
+#[test]
+fn only_a_member_can_prove_an_account() {
+    let s = setup(3);
+    let what = bytes(&s.env, 9);
+    s.clan.prove(&s.founders.get(0).unwrap(), &what);
+    let stranger = Address::generate(&s.env);
+    assert_eq!(
+        s.clan.try_prove(&stranger, &what),
+        Err(Ok(Error::NotMember))
+    );
+    // it asks for the account's own approval, of exactly this fingerprint,
+    // and changes nothing
+    let before = s.clan.member_count();
+    let who = s.founders.get(1).unwrap();
+    s.clan.prove(&who, &what);
+    let auths = s.env.auths();
+    let (signer, invocation) = &auths[0];
+    assert_eq!(signer, &who);
+    match &invocation.function {
+        AuthorizedFunction::Contract((_, name, args)) => {
+            assert_eq!(*name, symbol_short!("prove"));
+            assert_eq!(args.len(), 2);
+            let got: BytesN<32> = args.get(1).unwrap().into_val(&s.env);
+            assert_eq!(got, what);
+        }
+        _ => panic!("not a contract call"),
+    }
+    assert_eq!(s.clan.member_count(), before);
 }
 
 #[test]
