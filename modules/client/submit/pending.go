@@ -186,6 +186,22 @@ func who(e xdr.SorobanAuthorizationEntry) string {
 	return s
 }
 
+// AddressOnly refuses a call that carries an approval of the kind that the
+// transaction's own signer gives: whoever pays would then be approving it
+// without knowing. A relay that pays for others must check this.
+func (p *Pending) AddressOnly() error {
+	es, err := p.entries()
+	if err != nil {
+		return err
+	}
+	for _, e := range es {
+		if !isAddr(e) {
+			return errors.New("an approval is not tied to an account")
+		}
+	}
+	return nil
+}
+
 // Needs lists the approvals still missing.
 func (p *Pending) Needs() ([]Need, error) {
 	es, err := p.entries()

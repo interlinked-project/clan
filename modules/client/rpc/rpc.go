@@ -191,6 +191,8 @@ type Outcome struct {
 	Ledger    int64  `json:"ledger"`
 	ResultXDR string `json:"resultXdr"`
 	ReturnXDR string `json:"returnValue,omitempty"`
+	// Hash is the transaction's, filled in by Transaction.
+	Hash string `json:"-"`
 }
 
 // Transaction asks where a sent transaction stands.
@@ -200,6 +202,7 @@ func (c *Client) Transaction(
 	var out Outcome
 	err := c.Call(ctx, "getTransaction",
 		map[string]any{"hash": hash}, &out)
+	out.Hash = hash
 	return out, err
 }
 

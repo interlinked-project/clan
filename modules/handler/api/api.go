@@ -40,10 +40,17 @@ type Notices interface {
 	) ([]Notice, string, error)
 }
 
-// Builder turns a call into a transaction ready to sign, as base64 XDR. It
-// may be left out; the call and the words are served anyway.
+// Built is a call made ready to sign. XDR is opaque: the page hands it back
+// with the signature. Challenge, in hex, is what a passkey must sign.
+type Built struct {
+	XDR       string
+	Challenge string
+}
+
+// Builder turns a call into something ready to sign. It may be left out;
+// the call and the words are served anyway.
 type Builder interface {
-	Build(ctx context.Context, account string, c Call) (string, error)
+	Build(ctx context.Context, account string, c Call) (Built, error)
 }
 
 // Relayer submits what a member signed and returns the transaction hash.
@@ -57,6 +64,8 @@ type Prepared struct {
 	Call  Call   `json:"call"`
 	Words string `json:"words"`
 	XDR   string `json:"xdr,omitempty"`
+	// Challenge is what a passkey signs, in hex.
+	Challenge string `json:"challenge,omitempty"`
 }
 
 // Signed is what the member returns. The operator cannot change it: the
@@ -151,11 +160,12 @@ func (s *Services) prepare(w http.ResponseWriter, r *http.Request) {
 	sum := sha256.Sum256(append([]byte(req.Account), raw...))
 	p := Prepared{ID: hex.EncodeToString(sum[:8]), Call: call, Words: words}
 	if s.Builder != nil {
-		p.XDR, err = s.Builder.Build(r.Context(), req.Account, call)
+		b, err := s.Builder.Build(r.Context(), req.Account, call)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadGateway)
 			return
 		}
+		p.XDR, p.Challenge = b.XDR, b.Challenge
 	}
 	reply(w, p)
 }
