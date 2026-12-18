@@ -1,3 +1,6 @@
+[workspace]
+members = [".", "votes"]
+
 [package]
 name = "clan"
 version = "0.1.0"

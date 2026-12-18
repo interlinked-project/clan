@@ -5,7 +5,7 @@ import (
 	"io"
 	"net/http"
 
-	"github.com/interlinked-project/votes/modules/client/votes"
+	"github.com/interlinked-project/clan/votes/modules/client/votes"
 )
 
 // MaxText is the most bytes one text may have. A text is a proposal, an

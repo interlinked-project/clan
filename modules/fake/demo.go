@@ -4,7 +4,7 @@ import (
 	"encoding/hex"
 
 	"github.com/interlinked-project/clan/modules/handler/api"
-	"github.com/interlinked-project/votes/modules/client/votes"
+	"github.com/interlinked-project/clan/votes/modules/client/votes"
 )
 
 // Demo ids: the clan and its votes contract in the demo.

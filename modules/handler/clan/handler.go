@@ -6,7 +6,7 @@ import (
 	"net/http"
 
 	"github.com/interlinked-project/clan/modules/client/clan"
-	"github.com/interlinked-project/votes/modules/client/votes"
+	"github.com/interlinked-project/clan/votes/modules/client/votes"
 )
 
 // Handler serves, below whatever path it is mounted at:

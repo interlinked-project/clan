@@ -4,7 +4,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/interlinked-project/votes/modules/client/scval"
+	"github.com/interlinked-project/clan/votes/modules/client/scval"
 )
 
 // ErrNotOurs means an event is not one the clan contract emits.

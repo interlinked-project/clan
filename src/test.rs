@@ -6,7 +6,7 @@ use soroban_sdk::{map, symbol_short, vec, Address, BytesN, Env, Vec};
 
 mod votes {
     soroban_sdk::contractimport!(
-        file = "../votes/target/wasm32v1-none/release/votes.wasm"
+        file = "target/wasm32v1-none/release/votes.wasm"
     );
 }
 

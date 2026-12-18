@@ -14,7 +14,7 @@ import (
 	"github.com/interlinked-project/clan/modules/client/clan"
 	"github.com/interlinked-project/clan/modules/client/rpc"
 	"github.com/interlinked-project/clan/modules/handler/api"
-	"github.com/interlinked-project/votes/modules/client/votes"
+	"github.com/interlinked-project/clan/votes/modules/client/votes"
 )
 
 // Copy is what the two contracts' events add up to: who the members are,

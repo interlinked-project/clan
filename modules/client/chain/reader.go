@@ -9,8 +9,8 @@ import (
 	"github.com/interlinked-project/clan/modules/client/rpc"
 	"github.com/interlinked-project/clan/modules/client/scv"
 	"github.com/interlinked-project/clan/modules/client/submit"
-	"github.com/interlinked-project/votes/modules/client/scval"
-	"github.com/interlinked-project/votes/modules/client/votes"
+	"github.com/interlinked-project/clan/votes/modules/client/scval"
+	"github.com/interlinked-project/clan/votes/modules/client/votes"
 	"github.com/stellar/go/xdr"
 )
 

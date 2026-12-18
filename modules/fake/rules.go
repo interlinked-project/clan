@@ -7,7 +7,7 @@ import (
 
 	"github.com/interlinked-project/clan/modules/client/clan"
 	"github.com/interlinked-project/clan/modules/handler/api"
-	"github.com/interlinked-project/votes/modules/client/votes"
+	"github.com/interlinked-project/clan/votes/modules/client/votes"
 )
 
 const maxInvites = 2

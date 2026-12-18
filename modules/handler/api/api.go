@@ -19,8 +19,8 @@ import (
 
 	"github.com/interlinked-project/clan/modules/client/clan"
 	clanhttp "github.com/interlinked-project/clan/modules/handler/clan"
-	"github.com/interlinked-project/votes/modules/client/votes"
-	voteshttp "github.com/interlinked-project/votes/modules/handler/votes"
+	"github.com/interlinked-project/clan/votes/modules/client/votes"
+	voteshttp "github.com/interlinked-project/clan/votes/modules/handler/votes"
 )
 
 // Notice is something a bot may tell members. Times are seconds.
