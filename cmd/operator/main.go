@@ -49,16 +49,19 @@ func main() {
 	env := flag.String("env", ".env.testnet", "file with the payer's key")
 	name := flag.String("payer", "infrastructure",
 		"whose key pays (SESSION_<NAME>_SECRET in the file)")
+	peers := flag.String("import", "",
+		"operators to copy the history from, comma separated, e.g. "+
+			"http://host:8490 (once, for a copy with a gap or a new operator)")
 	every := flag.Duration("every", 6*time.Second, "how often to read events")
 	flag.Parse()
 	if err := run(*addr, *url, *phrase, *clanID, *votesID, *dir, *from,
-		*env, *name, *every); err != nil {
+		*env, *name, *peers, *every); err != nil {
 		log.Fatal("failed: ", err)
 	}
 }
 
 func run(addr, url, phrase, clanID, votesID, dir string, from int64,
-	env, name string, every time.Duration) error {
+	env, name, peers string, every time.Duration) error {
 	if clanID == "" || votesID == "" {
 		return errors.New("name the contracts with -clan and -votes")
 	}
@@ -76,26 +79,42 @@ func run(addr, url, phrase, clanID, votesID, dir string, from int64,
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
+	rd := &chain.Reader{RPC: rc, Clan: clanID, Votes: votesID,
+		Source: payer.Address()}
+	if peers != "" {
+		n, err := chain.Adopt(ctx, filepath.Join(dir, "copy.db"), clanID,
+			votesID, from, strings.Split(peers, ","),
+			func(ctx context.Context, c *chain.Copy) error {
+				return chain.Verify(ctx, c, rd)
+			})
+		if err != nil {
+			return fmt.Errorf("the copy was not taken: %w", err)
+		}
+		log.Printf("took %d events from %s, checked against the "+
+			"network", n, peers)
+	}
 	cp, err := chain.NewCopy(filepath.Join(dir, "copy.db"), clanID,
 		votesID, from)
 	if err != nil {
 		return err
 	}
-	rd := &chain.Reader{RPC: rc, Clan: clanID, Votes: votesID,
-		Source: payer.Address()}
 	rl := &chain.Relay{RPC: rc, Passphrase: phrase, Clan: clanID,
 		Votes: votesID, Payer: payer}
 	defer cp.Close()
 	c := &chain.Chain{Reader: rd, Copy: cp}
+	mux := http.NewServeMux()
+	mux.Handle("/api/v1/copy/", http.StripPrefix("/api/v1/copy",
+		chain.Share(cp)))
 	h := api.New(api.Services{ClanID: clanID, VotesID: votesID, Clan: c,
 		Votes: c, Texts: chain.Files{Dir: filepath.Join(dir, "texts")},
 		Notices: c, Builder: rl, Relay: rl})
+	mux.Handle("/", h)
 	go func() {
 		for {
 			if n, err := cp.Poll(ctx, rc); err != nil {
 				if errors.Is(err, rpc.ErrTooOld) {
 					log.Print("the network no longer has the events this " +
-						"copy needs: copy them from another operator")
+						"copy needs: start again with -import")
 				} else {
 					log.Print("reading events: ", err)
 				}
@@ -107,7 +126,7 @@ func run(addr, url, phrase, clanID, votesID, dir string, from int64,
 	}()
 	log.Printf("serving on http://%s, paying with %s", addr,
 		payer.Address())
-	return http.ListenAndServe(addr, h)
+	return http.ListenAndServe(addr, mux)
 }
 
 func key(path, name string) (*submit.KeySigner, error) {

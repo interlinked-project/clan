@@ -47,6 +47,9 @@ create table if not exists ballots (
 	proposal integer not null, account text not null,
 	hash text not null default '', revealed integer not null default 0,
 	amounts text, unique (proposal, account));
+create table if not exists events (
+	id text primary key, ledger integer not null, contract text not null,
+	body text not null);
 create table if not exists notices (
 	id integer primary key autoincrement, type text not null,
 	at integer not null, data text not null);`
@@ -197,6 +200,21 @@ func (c *Copy) Apply(e rpc.Event) error {
 }
 
 func (c *Copy) apply(tx *sql.Tx, e rpc.Event) error {
+	// Every event is kept as it came, so another operator can be given the
+	// history. One that is already here is not taken in twice.
+	raw, err := json.Marshal(e)
+	if err != nil {
+		return err
+	}
+	res, err := tx.Exec(`insert or ignore into events
+		(id, ledger, contract, body) values (?, ?, ?, ?)`,
+		e.ID, e.Ledger, e.ContractID, string(raw))
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return nil
+	}
 	if !e.Successful {
 		return nil // an event of a call that was undone
 	}

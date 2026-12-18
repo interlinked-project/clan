@@ -3,6 +3,7 @@ package chain
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -61,7 +62,10 @@ type events struct {
 func (e *events) add(
 	who string, topics []xdr.ScVal, value xdr.ScVal,
 ) {
+	// the network's ids: ledger, transaction and event, zero-padded so that
+	// they sort in the order of the ledger
 	ev := rpc.Event{ContractID: who, Successful: true,
+		ID:     fmt.Sprintf("%019d-%010d", (100+len(e.list))<<32, 1),
 		Ledger: int64(100 + len(e.list)), Value: b64(e.t, value),
 		LedgerClosed: "2026-12-17T10:00:00Z"}
 	for _, x := range topics {
@@ -214,7 +218,7 @@ func TestPollingPagesAndResumes(t *testing.T) {
 func TestAPageThatFailsLeavesNothingOfItself(t *testing.T) {
 	e, who := story(t)
 	bad := e.list[0]
-	bad.Value = "AAAA"
+	bad.ID, bad.Value = "9999999999999999999-0000000001", "AAAA"
 	page := append(append([]rpc.Event{}, e.list[:2]...), bad)
 	srv := httptest.NewServer(http.HandlerFunc(func(
 		w http.ResponseWriter, r *http.Request,
