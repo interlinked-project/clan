@@ -17,6 +17,8 @@ import (
 	"sync"
 
 	"github.com/interlinked-project/clan/modules/client/clan"
+	"github.com/interlinked-project/clan/modules/client/document"
+	"github.com/interlinked-project/clan/modules/client/entry"
 	"github.com/interlinked-project/clan/modules/handler/api"
 	"github.com/interlinked-project/clan/votes/modules/client/votes"
 )
@@ -74,6 +76,10 @@ type Chain struct {
 	epoch   int
 	events  []api.Notice
 	texts   map[string][]byte
+	// the entry record: the CMS contract the clan names (none until a
+	// decision does), and what that contract says
+	entryCMS  string
+	entryInfo entry.Record
 }
 
 // New is a clan of the given founders (three at least).
@@ -101,6 +107,23 @@ func New(clanID, votesID string, founders []string) (*Chain, error) {
 		c.join(f, f)
 	}
 	return c, nil
+}
+
+// Document puts a document in storage (the skeleton and each section)
+// and returns its fingerprint, the one the contract would hold.
+func (c *Chain) Document(
+	version int, sections ...document.Source,
+) string {
+	fp, files, err := document.Build(version, sections)
+	if err != nil {
+		panic(err)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for name, b := range files {
+		c.texts[name] = b
+	}
+	return fp
 }
 
 // Text puts a text in storage and returns its fingerprint.
@@ -170,6 +193,27 @@ func standingName(bit int) string {
 	return clan.RoleNames(bit)[0]
 }
 
+// SetEntry makes the clan name a CMS contract and what it says about the
+// clan, as a decision of the clan would.
+func (c *Chain) SetEntry(cms string, r entry.Record) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.entryCMS, c.entryInfo = cms, r
+}
+
+// Entry implements entry.Source. The second value is false until the clan
+// has named an entry.
+func (c *Chain) Entry(context.Context) (entry.Record, bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entryCMS == "" {
+		return entry.Record{}, false, nil
+	}
+	r := c.entryInfo
+	r.CMS, r.Votes = c.entryCMS, c.VotesID
+	return r, true, nil
+}
+
 // Info implements clan.Ledger.
 func (c *Chain) Info(context.Context) (clan.Info, error) {
 	c.mu.Lock()
@@ -212,7 +256,7 @@ func (c *Chain) Get(_ context.Context, fp string) ([]byte, bool, error) {
 	return b, ok, nil
 }
 
-// Put implements votes.TextStore.
+// Put keeps a text, as Store would. Only the demo and the tests write.
 func (c *Chain) Put(_ context.Context, b []byte) (string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

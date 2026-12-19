@@ -16,7 +16,6 @@ import (
 //	GET /proposals                       how many, and the newest ones
 //	                                     (?limit=, ?before=<id>, ?status=)
 //	GET /proposals/{n}                   one proposal
-//	GET /proposals/{n}/info              the content members read, as JSON
 //	GET /proposals/{n}/items             each item: title and content
 //	GET /proposals/{n}/ballots           who sealed; what revealed ones gave
 //	GET /proposals/{n}/ballot/{account}  a member's committed fingerprint
@@ -25,7 +24,6 @@ func Handler(l votes.Ledger, texts votes.Text) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /proposals", s.count)
 	mux.HandleFunc("GET /proposals/{n}", s.one)
-	mux.HandleFunc("GET /proposals/{n}/info", s.info)
 	mux.HandleFunc("GET /proposals/{n}/items", s.items)
 	mux.HandleFunc("GET /proposals/{n}/ballots", s.ballots)
 	mux.HandleFunc("GET /proposals/{n}/ballot/{account}", s.ballot)
@@ -112,29 +110,17 @@ func (s *server) one(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	write(w, p)
+	write(w, struct {
+		votes.Proposal
+		Electorate electorate `json:"electorate"`
+	}{p, electorate{p.Heads, p.Total}})
 }
 
-func (s *server) info(w http.ResponseWriter, r *http.Request) {
-	p, err := s.proposal(r)
-	if err != nil {
-		fail(w, err)
-		return
-	}
-	b, ok, err := s.texts.Get(r.Context(), p.Fingerprint)
-	switch {
-	case err != nil:
-		fail(w, err)
-	case !ok:
-		http.Error(w, "the text is not in storage", http.StatusNotFound)
-	case !votes.Check(p.Fingerprint, b):
-		http.Error(
-			w, "the text does not match its fingerprint",
-			http.StatusBadGateway,
-		)
-	default:
-		write(w, votes.Wrap(b))
-	}
+// electorate is who could vote when the proposal opened: how many members
+// and what they weighed together.
+type electorate struct {
+	Members     int `json:"members"`
+	TotalWeight int `json:"total_weight"`
 }
 
 // item is what happens if one item wins, with its text if storage has it.

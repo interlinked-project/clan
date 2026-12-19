@@ -75,9 +75,13 @@ func TestReadsAndMistakes(t *testing.T) {
 	if get(t, h, "/proposals/x").Code != 400 {
 		t.Fatal("a bad number is a 400")
 	}
-	w = get(t, h, "/proposals/0/info")
-	if !strings.Contains(w.Body.String(), `"data":"the text"`) {
-		t.Fatalf("text: %q", w.Body)
+	w = get(t, h, "/proposals/0")
+	if !strings.Contains(w.Body.String(), `"electorate":{"members":`) {
+		t.Fatalf("a proposal says who could vote: %q", w.Body)
+	}
+	// the clan's own text route is not this block's: see package api
+	if get(t, h, "/proposals/0/info").Code != 404 {
+		t.Fatal("/info is gone")
 	}
 	if get(t, h, "/proposals/0/ballot/GABC").Code != 200 {
 		t.Fatal("ballot")
@@ -88,12 +92,17 @@ func TestATextThatDoesNotMatchItsFingerprintIsNotServed(t *testing.T) {
 	l := ledger{"the text"}
 	p, _ := l.Proposal(context.Background(), 0)
 	h := handler.Handler(l, texts{p.Fingerprint: "another text"})
-	if w := get(t, h, "/proposals/0/info"); w.Code != http.StatusBadGateway {
-		t.Fatalf("a swapped text must not be served: %d", w.Code)
+	w := get(t, h, "/proposals/0/items")
+	if w.Code != 200 || !strings.Contains(w.Body.String(),
+		`"state":"mismatch"`) || strings.Contains(w.Body.String(),
+		"another text") {
+		t.Fatalf("a swapped text must not be served: %d %s", w.Code, w.Body)
 	}
 	h = handler.Handler(l, texts{})
-	if get(t, h, "/proposals/0/info").Code != 404 {
-		t.Fatal("a missing text is a 404")
+	w = get(t, h, "/proposals/0/items")
+	if w.Code != 200 || !strings.Contains(w.Body.String(),
+		`"state":"missing"`) {
+		t.Fatalf("a missing text is said to be missing: %d %s", w.Code, w.Body)
 	}
 }
 

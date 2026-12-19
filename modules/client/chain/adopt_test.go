@@ -34,7 +34,7 @@ func operator(t *testing.T, e *events, keep func(rpc.Event) bool) (
 		}
 	}
 	mux := http.NewServeMux()
-	mux.Handle("/api/v1/copy/", http.StripPrefix("/api/v1/copy", Share(c)))
+	mux.Handle("/copy/", http.StripPrefix("/copy", Share(c)))
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	return c, srv.URL

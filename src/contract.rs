@@ -473,6 +473,7 @@ impl Clan {
                 keep(&env, &Key::RoleWeight(role), &weight);
             }
             Action::SetRule(kind, rule) => client.set_rule(&kind, &rule),
+            Action::SetEntry(entry) => keep(&env, &Key::Entry, &entry),
             Action::Charter(fingerprint) => {
                 keep(&env, &Key::Charter, &fingerprint);
                 keep(&env, &Key::CharterVersion, &(version(&env) + 1));
@@ -541,6 +542,13 @@ impl Clan {
 
     pub fn votes(env: Env) -> Option<Address> {
         env.storage().persistent().get(&Key::Votes)
+    }
+
+    /// The CMS contract that holds the clan's entry record (its operators
+    /// and their URLs), or none until a decision names it. Only a heavy
+    /// decision changes it: see `Action::SetEntry`.
+    pub fn entry(env: Env) -> Option<Address> {
+        env.storage().persistent().get(&Key::Entry)
     }
 
     /// How many members hold a role.

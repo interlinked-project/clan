@@ -367,6 +367,24 @@ fn an_action_must_be_voted_on_under_its_own_kind() {
 }
 
 #[test]
+fn the_entry_is_named_only_by_a_heavy_decision() {
+    let s = setup(3);
+    let people = all(&s);
+    let cms = Address::generate(&s.env);
+    assert_eq!(s.clan.entry(), None);
+    let act = Action::SetEntry(cms.clone());
+    // an ordinary decision cannot name it
+    let id = decide(&s, "rule", &act, &people[..2], 0);
+    assert!(s.clan.try_apply(&id, &act).is_err());
+    assert_eq!(s.clan.entry(), None);
+    // a heavy one can, once
+    let id = decide(&s, "heavy", &act, &people, 0);
+    s.clan.apply(&id, &act);
+    assert_eq!(s.clan.entry(), Some(cms));
+    assert!(s.clan.try_apply(&id, &act).is_err());
+}
+
+#[test]
 fn raising_a_weight_stops_ballots_on_older_proposals() {
     let s = setup(3);
     let people = all(&s);

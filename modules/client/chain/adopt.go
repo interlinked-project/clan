@@ -29,8 +29,9 @@ type Check func(context.Context, *Copy) error
 //   - checked against the ledger by check (members, ballots).
 //
 // Only then does it replace the old file, which is kept beside it as
-// path.before-adopt. A peer is the base address of an operator's API, for
-// example http://host:8490. The copy must not be open while this runs.
+// path.before-adopt. A peer is the base address of one clan on an
+// operator's API, for example http://host:8490/api/v1/clan/C... The copy
+// must not be open while this runs.
 func Adopt(
 	ctx context.Context, path, clanID, votesID string, start int64,
 	peers []string, check Check,
@@ -109,7 +110,7 @@ func (c *Copy) fill(ctx context.Context, peer string) (int, error) {
 			Votes  string      `json:"votes"`
 			Events []rpc.Event `json:"events"`
 		}
-		err := get(ctx, peer+"/api/v1/copy/events?limit="+
+		err := get(ctx, peer+"/copy/events?limit="+
 			fmt.Sprint(shareLimit)+"&after="+url.QueryEscape(after), &page)
 		if err != nil {
 			return total, err
@@ -172,7 +173,7 @@ func (c *Copy) agree(ctx context.Context, peers []string) error {
 			Upto   string `json:"upto"`
 			Digest string `json:"digest"`
 		}
-		if err := get(ctx, p+"/api/v1/copy/digest?upto="+
+		if err := get(ctx, p+"/copy/digest?upto="+
 			url.QueryEscape(last), &d); err != nil {
 			return err
 		}

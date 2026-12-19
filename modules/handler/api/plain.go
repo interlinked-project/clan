@@ -32,7 +32,7 @@ type Request struct {
 }
 
 // Action is what a passed decision does. Type is grant_role, revoke_role,
-// set_role_weight, remove, set_rule or charter.
+// set_role_weight, remove, set_rule, charter or set_entry.
 type Action struct {
 	Type        string `json:"type"`
 	Who         string `json:"who,omitempty"`
@@ -43,6 +43,8 @@ type Action struct {
 	QuorumPct   int    `json:"quorum_pct,omitempty"`
 	MinMembers  int    `json:"min_members,omitempty"`
 	Fingerprint string `json:"fingerprint,omitempty"`
+	// Entry is the CMS contract that holds the clan's entry record.
+	Entry string `json:"entry,omitempty"`
 }
 
 // Call is one call of a contract.
@@ -69,7 +71,7 @@ func isHex32(s string) bool {
 // plain checks a request and says what it would do, in plain words, and
 // which call it is. The member reads the words before signing: they come
 // from the call itself, not from anything the operator adds.
-func (s *Services) plain(r Request) (Call, string, error) {
+func (s *Served) plain(r Request) (Call, string, error) {
 	if err := need(r.Account != "", "account"); err != nil {
 		return Call{}, "", err
 	}
@@ -100,14 +102,6 @@ func (s *Services) plain(r Request) (Call, string, error) {
 		return clan("accept", r.Version), fmt.Sprintf(
 			"Join the clan. You sign that you accept charter version %d.",
 			r.Version), nil
-	case "publish":
-		if err := need(isHex32(r.Fingerprint), "fingerprint"); err != nil {
-			return Call{}, "", err
-		}
-		return clan("prove", r.Fingerprint), fmt.Sprintf(
-			"Publish a file with the fingerprint %s. Nothing is recorded "+
-				"on the ledger: you only show that you are a member.",
-			r.Fingerprint), nil
 	case "leave":
 		return clan("leave"), "Leave the clan now. Nobody can stop you, and " +
 			"your votes in open proposals no longer count.", nil
@@ -165,7 +159,7 @@ func amountWords(a []int32) string {
 	return strings.Join(parts, ", ") + " (in whole weights)"
 }
 
-func (s *Services) proposeCall(
+func (s *Served) proposeCall(
 	r Request, votes func(string, ...any) Call,
 ) (Call, string, error) {
 	if err := need(r.Kind != "", "kind"); err != nil {
@@ -202,7 +196,7 @@ func (s *Services) proposeCall(
 		*r.Opens, r.Ends), words, nil
 }
 
-func (s *Services) applyCall(r Request) (Call, string, error) {
+func (s *Served) applyCall(r Request) (Call, string, error) {
 	a := r.Action
 	if err := need(a != nil, "action"); err != nil {
 		return Call{}, "", err
@@ -234,6 +228,9 @@ func (s *Services) applyCall(r Request) (Call, string, error) {
 			a.MinMembers)
 	case "charter":
 		what = "put in a new charter (" + short(a.Fingerprint) + ")"
+	case "set_entry":
+		what = "name " + a.Entry + " as the place that says who serves " +
+			"the clan and where. This changes how everyone reaches the clan"
 	default:
 		return Call{}, "", fmt.Errorf("%w: action.type", errNeed)
 	}

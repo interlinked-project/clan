@@ -29,10 +29,15 @@ func main() {
 		mu.Lock()
 		defer mu.Unlock()
 		chain, secrets = fake.Demo()
+		// no Prove: the demo takes the account in `Authorization: Demo
+		// <account>` as claimed, like the rest of it checks no signature
 		current = api.New(api.Services{
-			ClanID: fake.DemoClan, VotesID: fake.DemoVotes,
-			Clan: chain, Votes: chain, Texts: chain, Notices: chain,
-			Relay: chain,
+			Operator: fake.DemoOperator(),
+			Hub: api.Fixed{{
+				ClanID: fake.DemoClan, VotesID: fake.DemoVotes,
+				Clan: chain, Votes: chain, Texts: chain, Entry: chain,
+				Notices: chain, Relay: chain, Access: &api.Access{},
+			}},
 		})
 	}
 	reset()

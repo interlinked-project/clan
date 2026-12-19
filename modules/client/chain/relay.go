@@ -28,7 +28,7 @@ type Relay struct {
 var (
 	_ api.Builder = (*Relay)(nil)
 	_ api.Relayer = (*Relay)(nil)
-	_ api.Gate    = (*Relay)(nil)
+	_ api.Prover  = (*Relay)(nil)
 )
 
 func (r *Relay) host(c api.Call) (xdr.HostFunction, error) {
@@ -136,9 +136,10 @@ func (r *Relay) Relay(ctx context.Context, s api.Signed) (string, error) {
 	return o.Hash, nil
 }
 
-// Allow says whether the member who approved the clan's `prove` call for a
-// file holds their account and is a member: it asks the network to run the
-// call with the approval, and sends nothing.
+// Allow says whether the member who approved the clan's `prove` call holds
+// their account and is a member: it asks the network to run the call with
+// the approval, and sends nothing. It is how an operator checks a caller
+// before showing what only members may read (api.Access).
 func (r *Relay) Allow(ctx context.Context, s api.Signed) error {
 	if s.Call.Function != "prove" || s.Call.Contract != r.Clan {
 		return errors.New("not a proof of membership")

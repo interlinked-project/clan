@@ -398,6 +398,11 @@ func (c *Chain) run(a api.Action) error {
 		c.charter.Fingerprint = a.Fingerprint
 		c.emit("charter_changed", map[string]any{
 			"version": c.charter.Version, "fingerprint": a.Fingerprint})
+	case "set_entry":
+		if a.Entry == "" {
+			return errors.New("a contract address is needed")
+		}
+		c.entryCMS = a.Entry
 	default:
 		return errors.New("no such action")
 	}

@@ -3,6 +3,8 @@ package fake
 import (
 	"encoding/hex"
 
+	"github.com/interlinked-project/clan/modules/client/document"
+	"github.com/interlinked-project/clan/modules/client/entry"
 	"github.com/interlinked-project/clan/modules/handler/api"
 	"github.com/interlinked-project/clan/votes/modules/client/votes"
 )
@@ -11,7 +13,15 @@ import (
 const (
 	DemoClan  = "CDEMOCLAN"
 	DemoVotes = "CDEMOVOTES"
+	// DemoEntry is the CMS contract the demo clan names as its entry.
+	DemoEntry = "CDEMOENTRY"
 )
+
+// DemoOperatorURL is where the demo operator listens.
+const DemoOperatorURL = "http://127.0.0.1:8480"
+
+// DemoOperator is the account of the demo operator.
+func DemoOperator() string { return Address(9) }
 
 // Secret is a ballot a demo member committed. A real device keeps its own;
 // the demo shows them so a page can be tried end to end.
@@ -31,6 +41,20 @@ func Demo() (*Chain, []Secret) {
 	c, _ := New(DemoClan, DemoVotes, who)
 	var secrets []Secret
 	c.Advance(10)
+	// a charter with a part for everyone, one for members and one for
+	// the agents, to try what each caller sees
+	c.charter.Fingerprint = c.Document(1,
+		document.Source{ID: "purpose", Visibility: document.Public,
+			Title: "Purpose", Content: []byte("We keep a small clan.")},
+		document.Source{ID: "fees", Visibility: document.Members,
+			Title:   "Fees and shares",
+			Content: []byte("The clan takes two percent.")},
+		document.Source{ID: "agents", Visibility: "role:agent",
+			Title: "Agent terms", Content: []byte("An agent gets three.")})
+	c.SetEntry(DemoEntry, entry.Record{Name: "Demo clan",
+		Info: c.charter.Fingerprint, Listed: true,
+		Operators: []entry.Operator{
+			{Account: DemoOperator(), URL: DemoOperatorURL}}})
 
 	open := func(n int, kind, text string, items int) int {
 		list := make([]string, items)

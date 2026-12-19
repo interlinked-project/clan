@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/interlinked-project/clan/modules/client/clan"
+	"github.com/interlinked-project/clan/modules/client/entry"
 	"github.com/interlinked-project/clan/modules/client/rpc"
 	"github.com/interlinked-project/clan/modules/client/scv"
 	"github.com/interlinked-project/clan/modules/client/submit"
@@ -218,4 +219,70 @@ func text(v any) string {
 func whole(v any) int {
 	n, _ := v.(int64)
 	return int(n)
+}
+
+// Entry implements entry.Source: the clan's `entry` names a CMS contract,
+// and the record is what that contract says (see package entry). The
+// second value is false when the clan has named no entry.
+func (r *Reader) Entry(ctx context.Context) (entry.Record, bool, error) {
+	v, err := r.view(ctx, r.Clan, "entry")
+	if err != nil || v == nil {
+		return entry.Record{}, false, err
+	}
+	rec := entry.Record{CMS: text(v)}
+	vt, err := r.view(ctx, r.Clan, "votes")
+	if err != nil {
+		return rec, false, err
+	}
+	rec.Votes = text(vt)
+	ops, err := r.view(ctx, rec.CMS, "operators")
+	if err != nil {
+		return rec, false, err
+	}
+	for _, o := range list(ops) {
+		m, _ := o.(map[string]any)
+		acct := text(m["operator"])
+		url, _, err := r.config(ctx, rec.CMS, entry.OperatorURL+acct)
+		if err != nil {
+			return rec, false, err
+		}
+		rec.Operators = append(rec.Operators,
+			entry.Operator{Account: acct, URL: url})
+	}
+	if rec.Operators == nil {
+		rec.Operators = []entry.Operator{}
+	}
+	var listed string
+	for _, k := range []struct {
+		key string
+		to  *string
+	}{{entry.Name, &rec.Name}, {entry.Info, &rec.Info},
+		{entry.Listed, &listed}} {
+		if *k.to, _, err = r.config(ctx, rec.CMS, k.key); err != nil {
+			return rec, false, err
+		}
+	}
+	rec.Listed = listed == "true"
+	return rec, true, nil
+}
+
+// config reads one text entry of a CMS contract. A key that is not set is
+// no error: the second value says whether it was.
+func (r *Reader) config(
+	ctx context.Context, cms, key string,
+) (string, bool, error) {
+	v, err := r.view(ctx, cms, "get_config", scv.Str(key))
+	if err != nil {
+		if strings.Contains(err.Error(), "Error(Contract") {
+			return "", false, nil
+		}
+		return "", false, err
+	}
+	// ConfigEntry::Text(TextConfigEntry) comes as ["Text", {value, ...}]
+	l := list(v)
+	if len(l) != 2 || text(l[0]) != "Text" {
+		return "", false, nil
+	}
+	m, _ := l[1].(map[string]any)
+	return text(m["value"]), true, nil
 }

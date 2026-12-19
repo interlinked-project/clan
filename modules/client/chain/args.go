@@ -168,6 +168,16 @@ func action(m map[string]any) (xdr.ScVal, error) {
 			return xdr.ScVal{}, err
 		}
 		return scv.Variant("Charter", h), nil
+	case "set_entry":
+		e, _ := m["entry"].(string)
+		if e == "" || e[0] != 'C' {
+			return xdr.ScVal{}, errors.New("a contract address is needed")
+		}
+		a, err := scv.Addr(e)
+		if err != nil {
+			return xdr.ScVal{}, err
+		}
+		return scv.Variant("SetEntry", a), nil
 	}
 	return xdr.ScVal{}, errors.New("no such action")
 }

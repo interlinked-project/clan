@@ -101,15 +101,6 @@ type Text interface {
 	Get(ctx context.Context, fingerprint string) ([]byte, bool, error)
 }
 
-// TextStore is storage a page may also write to. A text is kept under its
-// own fingerprint, so anyone can check that what is served is what was
-// stored, and the ledger never holds a text.
-type TextStore interface {
-	Text
-	// Put keeps the bytes and returns their fingerprint, in hex.
-	Put(ctx context.Context, text []byte) (string, error)
-}
-
 // Content is stored bytes as a page receives them: plain text as it is,
 // anything else as base64, with the type the bytes look like. A page
 // decodes, hashes the bytes and compares with the fingerprint.

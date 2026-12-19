@@ -70,6 +70,10 @@ pub enum Action {
     SetRule(Symbol, Rule),
     /// A new charter: its fingerprint. The version goes up by one.
     Charter(BytesN<32>),
+    /// Where the clan's entry record is: the address of a CMS contract that
+    /// names its operators and their URLs. It is a pointer only: the clan
+    /// keeps no operator list of its own.
+    SetEntry(Address),
 }
 
 #[contracttype]
@@ -87,6 +91,8 @@ pub enum Key {
     Standing(u32),
     Charter,
     CharterVersion,
+    /// The CMS contract that holds the clan's entry record.
+    Entry,
     /// Goes up whenever a weight is raised.
     Epoch,
     Member(Address),

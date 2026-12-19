@@ -9,15 +9,21 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/interlinked-project/clan/modules/client/document"
+	"github.com/interlinked-project/clan/modules/client/entry"
 	"github.com/interlinked-project/clan/modules/fake"
 	"github.com/interlinked-project/clan/modules/handler/api"
 	"github.com/interlinked-project/clan/votes/modules/client/votes"
 )
 
+var operator = fake.DemoOperator()
+
 const (
 	clanID  = "CCLAN"
 	votesID = "CVOTES"
 	base    = "/api/v1/"
+	// cp is the path of the clan every test asks about
+	cp = "clan/" + clanID + "/"
 )
 
 type rig struct {
@@ -38,9 +44,14 @@ func newRig(t *testing.T, n int) *rig {
 		t.Fatal(err)
 	}
 	chain.Advance(10) // a vote opened the second someone joined excludes them
+	chain.SetEntry("CENTRY", entry.Record{Name: "Test clan", Info: fp("1"),
+		Listed: true, Operators: []entry.Operator{
+			{Account: operator, URL: "https://op.example"}}})
 	srv := httptest.NewServer(api.New(api.Services{
-		ClanID: clanID, VotesID: votesID, Clan: chain, Votes: chain,
-		Texts: chain, Notices: chain, Relay: chain,
+		Operator: operator,
+		Hub: api.Fixed{{ClanID: clanID, VotesID: votesID, Clan: chain,
+			Votes: chain, Texts: chain, Entry: chain, Notices: chain,
+			Relay: chain, Access: &api.Access{}}},
 	}))
 	t.Cleanup(srv.Close)
 	return &rig{t, chain, srv, who}
@@ -81,14 +92,14 @@ func (r *rig) post(path string, in, out any) int {
 func (r *rig) do(req api.Request) int {
 	r.t.Helper()
 	var p api.Prepared
-	if code := r.post("tx/prepare", req, &p); code != 200 {
+	if code := r.post(cp+"tx/prepare", req, &p); code != 200 {
 		return code
 	}
 	if p.Words == "" {
 		r.t.Fatal("a prepared call must say what it does in plain words")
 	}
 	signed := api.Signed{Account: req.Account, Call: p.Call}
-	return r.post("tx/relay", signed, nil)
+	return r.post(cp+"tx/relay", signed, nil)
 }
 
 func fp(s string) string { return strings.Repeat(s, 64)[:64] }
@@ -96,18 +107,23 @@ func fp(s string) string { return strings.Repeat(s, 64)[:64] }
 func TestReadsAndTheCharter(t *testing.T) {
 	r := newRig(t, 4)
 	var info map[string]any
-	if r.get("clan/"+clanID+"/info", &info) != 200 {
+	if r.get(cp+"info", &info) != 200 {
 		t.Fatal("info")
 	}
 	if info["members"].(float64) != 3 || info["votes"] != votesID {
 		t.Fatalf("info: %v", info)
 	}
+	rec := info["entry"].(map[string]any)
+	if rec["cms"] != "CENTRY" || rec["listed"] != true ||
+		rec["votes"] != votesID {
+		t.Fatalf("entry: %v", rec)
+	}
 	var list struct{ Members []string }
-	r.get("clan/"+clanID+"/members", &list)
+	r.get(cp+"members", &list)
 	if len(list.Members) != 3 {
 		t.Fatalf("members: %v", list)
 	}
-	if r.get("clan/"+clanID+"/members/"+r.who[3], nil) != 404 {
+	if r.get(cp+"members/"+r.who[3], nil) != 404 {
 		t.Fatal("a stranger is not a member")
 	}
 	if r.get("clan/CELSE/info", nil) != 404 {
@@ -126,7 +142,7 @@ func TestInviteAndAcceptThenANoticeFollows(t *testing.T) {
 		t.Fatalf("accept: %d", c)
 	}
 	var m map[string]any
-	r.get("clan/"+clanID+"/members/"+r.who[3], &m)
+	r.get(cp+"members/"+r.who[3], &m)
 	if m["sponsor"] != r.who[0] || m["weight"].(float64) != 1 {
 		t.Fatalf("member: %v", m)
 	}
@@ -134,7 +150,7 @@ func TestInviteAndAcceptThenANoticeFollows(t *testing.T) {
 		Notices []api.Notice
 		Cursor  string
 	}
-	r.get("notices?since=3", &n) // the three founders came first
+	r.get(cp+"notices?since=3", &n) // the three founders came first
 	types := []string{}
 	for _, x := range n.Notices {
 		types = append(types, x.Type)
@@ -143,7 +159,7 @@ func TestInviteAndAcceptThenANoticeFollows(t *testing.T) {
 		t.Fatalf("notices: %v", types)
 	}
 	var again struct{ Notices []api.Notice }
-	r.get("notices?since="+n.Cursor, &again)
+	r.get(cp+"notices?since="+n.Cursor, &again)
 	if len(again.Notices) != 0 {
 		t.Fatal("nothing new after the cursor")
 	}
@@ -158,12 +174,12 @@ func TestMistakesAreRefusedBeforeSigning(t *testing.T) {
 		{Account: r.who[0], Do: "nothing"},
 		{Do: "leave"},
 	} {
-		if c := r.post("tx/prepare", bad, nil); c != 422 {
+		if c := r.post(cp+"tx/prepare", bad, nil); c != 422 {
 			t.Fatalf("%+v: status %d", bad, c)
 		}
 	}
 	// a stranger may not commit
-	if c := r.post("tx/prepare", api.Request{
+	if c := r.post(cp+"tx/prepare", api.Request{
 		Account: r.who[3], Do: "commit", ID: 0, Hash: fp("a")}, nil); c != 422 {
 		t.Fatalf("stranger: %d", c)
 	}
@@ -182,17 +198,15 @@ func TestAVoteFromOpeningToApplying(t *testing.T) {
 		t.Fatalf("propose: %d", c)
 	}
 	var p votes.Proposal
-	r.get("votes/"+votesID+"/proposals/0", &p)
+	r.get(cp+"proposals/0", &p)
 	if p.Status != votes.Voting || len(p.Items) != 1 {
 		t.Fatalf("proposal: %+v", p)
 	}
-	// the text is served and checked against its fingerprint
-	resp, _ := http.Get(r.srv.URL + base + "votes/" + votesID +
-		"/proposals/0/info")
-	var got struct{ Type, Encoding, Data string }
-	_ = json.NewDecoder(resp.Body).Decode(&got)
-	if got.Data != text || got.Encoding != "utf8" {
-		t.Fatalf("info: %+v", got)
+	// the text is read from Store and checked against its fingerprint
+	var doc document.Document
+	r.get(cp+"proposals/0/text", &doc)
+	if doc.State != "ok" || *doc.Sections[0].Content != text {
+		t.Fatalf("text: %+v", doc)
 	}
 	// three members commit "for" with their own salts
 	salts := map[string][32]byte{}
@@ -217,11 +231,11 @@ func TestAVoteFromOpeningToApplying(t *testing.T) {
 	}
 	r.chain.Advance(3 * 24 * 3600)
 	// a different ballot or a wrong salt is refused before signing
-	if c := r.post("tx/prepare",
+	if c := r.post(cp+"tx/prepare",
 		revealReq(0, []int32{-100}, salts[r.who[0]]), nil); c != 422 {
 		t.Fatalf("wrong amounts: %d", c)
 	}
-	if c := r.post("tx/prepare",
+	if c := r.post(cp+"tx/prepare",
 		revealReq(0, []int32{500}, salts[r.who[0]]), nil); c != 422 {
 		t.Fatalf("over budget: %d", c)
 	}
@@ -235,7 +249,7 @@ func TestAVoteFromOpeningToApplying(t *testing.T) {
 	if c := r.do(fin); c != 200 {
 		t.Fatalf("finish: %d", c)
 	}
-	r.get("votes/"+votesID+"/proposals/0", &p)
+	r.get(cp+"proposals/0", &p)
 	if p.Status != votes.Passed || p.Scores[0] != 300 {
 		t.Fatalf("counted: %+v", p)
 	}
@@ -252,7 +266,7 @@ func TestAVoteFromOpeningToApplying(t *testing.T) {
 		t.Fatalf("apply: %d", c)
 	}
 	var m map[string]any
-	r.get("clan/"+clanID+"/members/"+r.who[1], &m)
+	r.get(cp+"members/"+r.who[1], &m)
 	if roles := m["roles"].([]any); len(roles) != 1 || roles[0] != "operator" {
 		t.Fatalf("roles: %v", m["roles"])
 	}

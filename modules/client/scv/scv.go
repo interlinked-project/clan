@@ -81,6 +81,12 @@ func RawBytes(b []byte) xdr.ScVal {
 	return xdr.ScVal{Type: xdr.ScValTypeScvBytes, Bytes: &v}
 }
 
+// Str makes a string value.
+func Str(s string) xdr.ScVal {
+	v := xdr.ScString(s)
+	return xdr.ScVal{Type: xdr.ScValTypeScvString, Str: &v}
+}
+
 // Bool makes a true or false value.
 func Bool(b bool) xdr.ScVal {
 	return xdr.ScVal{Type: xdr.ScValTypeScvBool, B: &b}
