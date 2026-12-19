@@ -37,6 +37,9 @@ const help = `usage: session [-rpc URL] COMMAND ...
                                     prepare the clan; writes create.json
   create-votes NAME WASMHASH SALT CLAN WINDOW REVEAL SMALL
                                     prepare Votes, counted for that clan
+  prepare NAME CONTRACT FUNCTION ARGS
+                                    a call that several accounts approve,
+                                    such as bind_votes; writes create.json
   needs FILE                        the approvals still missing
   sign FILE NAME                    give the approvals NAME owes
   attach FILE ACCOUNT SIGNATURE     put in an approval made elsewhere
@@ -127,6 +130,11 @@ func run(ctx context.Context, c *rpc.Client, a []string) error {
 			return err
 		}
 		return upload(ctx, c, a[1], a[2])
+	case "prepare":
+		if err := need(5); err != nil {
+			return err
+		}
+		return prepare(ctx, c, a[1], a[2], a[3], a[4])
 	case "create-clan", "create-votes":
 		if err := need(7); err != nil {
 			return err
@@ -163,6 +171,37 @@ func call(ctx context.Context, c *rpc.Client, name, contract, fn, js string,
 		return err
 	}
 	return finish(ctx, c, s, hf)
+}
+
+// prepare writes a call that other accounts must approve too.
+func prepare(ctx context.Context, c *rpc.Client, name, contract, fn,
+	js string,
+) error {
+	s, err := signer(name)
+	if err != nil {
+		return err
+	}
+	var in []any
+	if err := json.Unmarshal([]byte(js), &in); err != nil {
+		return fmt.Errorf("the arguments are not a JSON list: %w", err)
+	}
+	args, err := chain.Args(fn, in)
+	if err != nil {
+		return err
+	}
+	hf, err := submit.Invoke(contract, fn, args)
+	if err != nil {
+		return err
+	}
+	p, err := submit.Prepare(ctx, c, submit.Testnet, s.Address(), hf)
+	if err != nil {
+		return err
+	}
+	if err := p.Save("create.json"); err != nil {
+		return err
+	}
+	fmt.Println("prepared in create.json")
+	return show(p)
 }
 
 // finish prepares a call that only the payer approves, and sends it.

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -143,7 +144,8 @@ func (c *Client) LatestLedger(ctx context.Context) (int64, error) {
 
 // Simulation is what the server says a transaction would do.
 type Simulation struct {
-	Error   string `json:"error"`
+	Error   string   `json:"error"`
+	Events  []string `json:"events"`
 	Results []struct {
 		Auth []string `json:"auth"`
 		XDR  string   `json:"xdr"`
@@ -157,11 +159,27 @@ type Simulation struct {
 func (c *Client) Simulate(
 	ctx context.Context, tx string,
 ) (Simulation, error) {
+	// Recording lets a call be checked for approvals that are not at the
+	// root (a constructor asks its founders). A call that already has its
+	// approvals cannot be recorded again, so it is checked as it stands.
 	var out Simulation
-	err := c.Call(ctx, "simulateTransaction",
-		map[string]any{"transaction": tx}, &out)
+	p := map[string]any{"transaction": tx,
+		"authMode": "record_allow_nonroot"}
+	err := c.Call(ctx, "simulateTransaction", p, &out)
+	if err != nil && strings.Contains(err.Error(), "auth footprint") {
+		delete(p, "authMode")
+		out = Simulation{}
+		err = c.Call(ctx, "simulateTransaction", p, &out)
+	}
+	if err == nil && out.Error != "" &&
+		strings.Contains(out.Error, "auth footprint") {
+		delete(p, "authMode")
+		out = Simulation{}
+		err = c.Call(ctx, "simulateTransaction", p, &out)
+	}
 	if err == nil && out.Error != "" {
-		err = errors.New("simulation failed: " + out.Error)
+		err = errors.New("simulation failed: " + out.Error +
+			strings.Join(out.Events, "\n"))
 	}
 	return out, err
 }
